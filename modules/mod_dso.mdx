@@ -1,0 +1,202 @@
+---
+title: "mod_dso: dynamic module loading"
+description: "Load ProFTPD extension modules as dynamic shared objects at runtime using mod_dso, the LoadModule directive, and the prxs build tool."
+keywords: ["proftpd mod_dso", "LoadModule", "ModulePath", "DSO", "dynamic shared objects", "prxs", "proftpd.conf"]
+---
+
+`mod_dso` enables ProFTPD to load extension modules at runtime from compiled shared object (`.so`) files, rather than requiring every module to be statically compiled into the `proftpd` binary. This keeps the binary small and lets you enable or disable modules by editing `proftpd.conf` — without recompiling. Modules like `mod_tls`, `mod_sql`, `mod_quotatab`, and `mod_sftp` are all available as DSOs.
+
+## What DSO modules are
+
+A Dynamic Shared Object is a binary file built in a special format that the operating system can load into a running process's address space on demand. ProFTPD uses `libltdl` (GNU libtool's runtime library) to handle the OS-specific details of loading and unloading DSO files portably across Linux, BSD, macOS, and other Unix platforms. DSO module files use the `.la` extension produced by libtool, alongside a corresponding `.so` file.
+
+## Enabling DSO support
+
+DSO support is not active by default. Pass `--enable-dso` to `./configure` when building ProFTPD:
+
+```bash
+./configure --enable-dso
+make
+make install
+```
+
+This compiles `libltdl` and includes `mod_dso` in the `proftpd` binary. The `libexec/` directory under your install prefix (default `/usr/local/proftpd/libexec/`) is where ProFTPD looks for DSO module files.
+
+## Building modules as DSOs
+
+To build one or more contrib modules as loadable DSOs instead of static modules, replace `--with-modules` with `--with-shared`:
+
+```bash
+./configure --enable-dso --with-shared=mod_tls
+make
+make install
+```
+
+Build multiple modules as DSOs by separating their names with colons:
+
+```bash
+./configure --enable-dso \
+  --with-shared=mod_tls:mod_sql:mod_sql_mysql \
+  --with-includes=/usr/include/mysql \
+  --with-libraries=/usr/lib/mysql
+```
+
+The compiled `.la` and `.so` files are installed into `libexec/`. To change this location:
+
+```bash
+./configure --enable-dso --libexecdir=/opt/proftpd/modules --with-shared=mod_tls
+```
+
+## Key directives
+
+### LoadModule
+
+Loads a DSO module at startup. Place `LoadModule` directives at the top of `proftpd.conf`, before any directives from the module being loaded.
+
+```apacheconf
+LoadModule mod_tls.c
+```
+
+The argument is the module's C source filename (`.c` extension), not the `.so` filename.
+
+<Warning>
+Do not use `LoadModule` for a module that was compiled into `proftpd` as a static module — ProFTPD will refuse to start with "module already loaded". Check which modules are statically compiled with `proftpd -l`.
+</Warning>
+
+Use `<IfModule>` with a `!` prefix to load a module only if it has not already been loaded (for example, as a static module):
+
+```apacheconf
+<IfModule !mod_tls.c>
+  LoadModule mod_tls.c
+</IfModule>
+```
+
+### ModulePath
+
+Overrides the default `libexec/` directory from which `mod_dso` loads `.la` and `.so` files. Must be an absolute path.
+
+```apacheconf
+ModulePath /etc/proftpd/modules
+```
+
+<Warning>
+ProFTPD refuses to load modules from a world-writable directory. If `proftpd` fails to start with a "world-writable" error, run `chmod o-w` on the module directory.
+</Warning>
+
+### LoadFile
+
+Loads a shared library (`.so` file) before loading a DSO module that depends on it. Rarely needed on modern Linux systems where the dynamic linker handles library dependencies automatically, but occasionally required on other platforms.
+
+```apacheconf
+LoadFile /usr/lib/libz.so
+```
+
+### ModuleOrder
+
+Explicitly sets the order in which all loaded modules are registered with ProFTPD's core engine. Use only when necessary — an incorrect `ModuleOrder` will produce a non-functional server.
+
+```apacheconf
+# Place this as the very first directive if you must use it
+ModuleOrder \
+  mod_core.c \
+  mod_auth_unix.c \
+  mod_auth.c \
+  mod_ls.c \
+  mod_log.c \
+  mod_xfer.c \
+  mod_ifsession.c
+```
+
+## Module loading order
+
+The order in which `LoadModule` directives appear matters for some modules:
+
+- Backend modules such as `mod_sql_mysql` must be loaded **after** their frontend (`mod_sql`).
+- `mod_quotatab_sql` must be loaded after `mod_quotatab`.
+- `mod_ifsession` works best when loaded **last** among all modules.
+
+## Example: loading mod_tls as a DSO
+
+<Steps>
+  <Step title="Build ProFTPD with DSO support and mod_tls as a shared module">
+    ```bash
+    ./configure --enable-dso --with-shared=mod_tls
+    make
+    make install
+    ```
+  </Step>
+  <Step title="Add LoadModule and configuration to proftpd.conf">
+    ```apacheconf
+    # Load mod_tls from libexec/
+    LoadModule mod_tls.c
+
+    # Wrap mod_tls directives in IfModule so the config is valid even
+    # if the module is absent
+    <IfModule mod_tls.c>
+      TLSEngine on
+      TLSLog /var/log/proftpd/tls.log
+      TLSProtocol TLSv1.2 TLSv1.3
+      TLSRequired on
+      TLSRSACertificateFile    /etc/proftpd/ssl/server.cert.pem
+      TLSRSACertificateKeyFile /etc/proftpd/ssl/server.key.pem
+    </IfModule>
+    ```
+  </Step>
+  <Step title="Restart ProFTPD">
+    ```bash
+    kill -HUP $(cat /var/run/proftpd.pid)
+    ```
+  </Step>
+</Steps>
+
+## Compiling third-party modules with prxs
+
+`prxs` (ProFTPD EXtensionS) compiles and installs third-party module source files as DSOs for your installed ProFTPD without needing the full ProFTPD source tree.
+
+```bash
+prxs -c -i -d mod_custom.c
+```
+
+| Flag | Action |
+|---|---|
+| `-c` | Compile the `.c` source into a DSO |
+| `-i` | Install the compiled module into ProFTPD's `libexec/` directory |
+| `-d` | Clean generated build files afterward |
+
+Pass additional compiler and linker flags when the module has external dependencies:
+
+```bash
+prxs -c -i -d \
+  -D USE_LIBCUSTOM \
+  -I /path/to/custom/include \
+  -L /path/to/custom/lib \
+  -l custom \
+  mod_custom.c
+```
+
+After installation, add `LoadModule mod_custom.c` to `proftpd.conf` and restart ProFTPD.
+
+<Tip>
+If `prxs` reports "Your installed proftpd does not support shared modules/DSOs", your `proftpd` binary was not built with `--enable-dso`. You must recompile ProFTPD with DSO support to use dynamically loaded modules.
+</Tip>
+
+## Runtime module management with ftpdctl
+
+If ProFTPD was built with Controls support (`--enable-ctrls`), you can load and unload modules at runtime without restarting the daemon using `ftpdctl`:
+
+| Command | Effect |
+|---|---|
+| `ftpdctl insmod mod_custom.c` | Load a DSO module into the running daemon |
+| `ftpdctl rmmod mod_custom.c` | Unload a module from the running daemon |
+| `ftpdctl lsmod` | List all currently loaded modules |
+
+<Warning>
+Using `ftpdctl insmod` to load a module into a running daemon is experimental. Many modules are not designed to be loaded dynamically into a live process and may cause unexpected behavior or crashes. Prefer the `LoadModule` directive in `proftpd.conf` for reliable operation.
+</Warning>
+
+## Advantages of DSO modules
+
+- **Smaller binary** — only statically compile the modules you always need; load optional modules on demand.
+- **No recompilation** — add or remove a module by editing `proftpd.conf` and restarting, without rebuilding ProFTPD.
+- **Third-party modules** — distribute and install new modules independently of the core ProFTPD release using `prxs`.
+- **Conditional loading** — use `<IfModule>` blocks to write configuration that is portable across builds where a module may or may not be present.

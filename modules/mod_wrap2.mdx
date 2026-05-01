@@ -1,0 +1,299 @@
+---
+title: "mod_wrap2: TCP wrapper-style access control"
+description: "mod_wrap2 reference for IP-based host access control in ProFTPD using flat files, SQL, or Redis backends — TCP Wrappers-style hosts.allow/deny rules."
+keywords: ["mod_wrap2", "TCP wrappers", "hosts.allow", "access control", "WrapEngine", "WrapTables", "proftpd access control"]
+---
+
+`mod_wrap2` provides TCP Wrappers-style host access control for ProFTPD running in standalone mode. It checks connecting clients against configurable allow and deny tables, supporting multiple storage backends: flat files (compatible with `/etc/hosts.allow` and `/etc/hosts.deny` format), SQL databases, and Redis. Unlike the system `libwrap`, `mod_wrap2` implements the access-control logic internally, enabling SQL-backed rules without requiring the `tcpwrappers` library.
+
+<Note>
+`mod_wrap2` does not check access rules on its own — you must also include at least one storage submodule: `mod_wrap2_file`, `mod_wrap2_sql`, or `mod_wrap2_redis`.
+</Note>
+
+## Installation
+
+Choose the submodules you need and include them in the build:
+
+```bash
+# File-based access tables only
+./configure --with-modules=mod_wrap2:mod_wrap2_file
+make && make install
+
+# File and SQL tables
+./configure --with-modules=mod_wrap2:mod_wrap2_file:mod_wrap2_sql
+make && make install
+```
+
+## How access checking works
+
+`mod_wrap2` applies access rules after a user authenticates, by default. The check order when multiple table directives are present is:
+
+1. `WrapUserTables` — rules for specific users
+2. `WrapGroupTables` — rules for specific groups
+3. `WrapTables` — server-wide rules
+
+The allow table is always checked first. If the client is explicitly allowed, processing stops. If not, the deny table is checked. If neither table has an explicit match, the client is allowed by default.
+
+The special source type `builtin:all` can be used as a deny table to create a "default deny" policy without a static file.
+
+---
+
+## Directives
+
+### WrapEngine
+
+Enables or disables the `mod_wrap2` access control engine. Use `WrapEngine off` instead of commenting out all directives when you need to temporarily disable the module.
+
+<ParamField path="WrapEngine" type="on|off" default="none">
+  Enable runtime access checking for this server context.
+</ParamField>
+
+```apacheconf
+WrapEngine on
+```
+
+---
+
+### WrapLog
+
+Specifies the log file for `mod_wrap2` activity. Use `none` to disable logging.
+
+<ParamField path="WrapLog" type="file|none" default="none">
+  Absolute path to the wrap log file. Can be set to `none` to override an inherited `<Global>` setting.
+</ParamField>
+
+```apacheconf
+WrapLog /var/log/proftpd/wrap.log
+```
+
+---
+
+### WrapServiceName
+
+Sets the service name `mod_wrap2` uses when looking up entries in allow/deny tables. Defaults to `proftpd`. The lookup is case-sensitive.
+
+<ParamField path="WrapServiceName" type="name" default="proftpd">
+  Service name to match against daemon list entries in the access tables.
+</ParamField>
+
+```apacheconf
+WrapServiceName ftpd
+```
+
+---
+
+### WrapTables
+
+Configures allow and deny tables for all connecting clients (server-wide rules).
+
+<ParamField path="WrapTables" type="source-type:allow-info source-type:deny-info" default="none">
+  Two required parameters — the allow table and the deny table — each prefixed with a source type (`file:`, `sql:`, `redis:`, or `builtin:`). Applies to all clients unless a `WrapUserTables` or `WrapGroupTables` match applies first.
+</ParamField>
+
+```apacheconf
+# File-based server-wide tables
+WrapTables file:/etc/proftpd/hosts.allow file:/etc/proftpd/hosts.deny
+
+# Allow explicitly, deny all others (default-deny policy)
+WrapTables file:/etc/proftpd/hosts.allow builtin:all
+```
+
+---
+
+### WrapUserTables
+
+Configures per-user allow and deny tables. The `user-OR-expression` is a logical OR — the directive applies if the connecting user matches **any** user in the list. Usernames can be negated with `!`.
+
+<ParamField path="WrapUserTables" type="user-OR-expression allow-table deny-table [options-table]" default="none">
+  User matching expression followed by source-type:path pairs for allow and deny tables. An optional options table can be provided as a third parameter.
+</ParamField>
+
+```apacheconf
+# Per-user files for users alice and bob
+WrapUserTables alice|bob file:/etc/proftpd/user-allow.txt file:/etc/proftpd/user-deny.txt
+
+# Per-user files resolved from each user's home directory
+WrapUserTables * file:~/ftpd.allow file:~/ftpd.deny
+```
+
+---
+
+### WrapGroupTables
+
+Configures per-group allow and deny tables. The `group-AND-expression` is a logical AND — the directive applies only if the connecting user is a member of **all** listed groups. Group names can be negated with `!`.
+
+<ParamField path="WrapGroupTables" type="group-AND-expression allow-table deny-table [options-table]" default="none">
+  Group matching expression followed by source-type:path pairs for allow and deny tables.
+</ParamField>
+
+```apacheconf
+# Apply specific rules to all members of the "staff" group
+WrapGroupTables staff file:/etc/proftpd/staff-allow.txt file:/etc/proftpd/staff-deny.txt
+```
+
+---
+
+### WrapOptions
+
+Configures optional behaviors for `mod_wrap2`. Available since ProFTPD 1.3.4rc1.
+
+<ParamField path="WrapOptions" type="option..." default="none">
+  - `CheckOnConnect` — check allow/deny tables at TCP connect time, before authentication. Per-user/group tables and `~` paths are not supported with this option. Requires specific module load order if using `mod_wrap2_sql`.
+  - `CheckAllNames` — check all DNS names for the client IP, not just the first one resolved.
+</ParamField>
+
+```apacheconf
+WrapOptions CheckOnConnect
+```
+
+<Warning>
+When using `CheckOnConnect` with `mod_wrap2_sql`, load module order matters. `mod_wrap2` must be loaded **before** `mod_sql` in your `--with-modules` list or `LoadModule` directives. You must also configure `mod_sql` with `PERCONNECTION` policy:
+```apacheconf
+SQLConnectInfo database user password PERCONNECTION
+```
+</Warning>
+
+---
+
+### WrapAllowMsg
+
+Message appended to ProFTPD's response when a client is allowed by `mod_wrap2`. The `%u` variable is replaced with the username.
+
+<ParamField path="WrapAllowMsg" type="message" default="none">
+  Message string. Supports `%u` for the client username.
+</ParamField>
+
+```apacheconf
+WrapAllowMsg "User '%u' allowed by access rules"
+```
+
+---
+
+### WrapDenyMsg
+
+Message sent to a connecting client when `mod_wrap2` denies access. The `%u` variable is replaced with the username.
+
+<ParamField path="WrapDenyMsg" type="message" default="none">
+  Message string. Supports `%u` for the client username.
+</ParamField>
+
+```apacheconf
+WrapDenyMsg "User '%u' is not permitted to connect"
+```
+
+---
+
+## Storage backends
+
+### mod_wrap2_file: flat file tables
+
+Uses the `file:` source type. Table files follow the `hosts_access(5)` format: each line contains a service name and a client list separated by `:`.
+
+**Table file format:**
+
+```text
+# /etc/proftpd/hosts.allow
+proftpd: 192.168.1.0/255.255.255.0
+proftpd: .example.com
+proftpd: ALL EXCEPT .bad-actor.net
+```
+
+```text
+# /etc/proftpd/hosts.deny
+proftpd: ALL
+```
+
+**Example configuration:**
+
+```apacheconf
+WrapEngine  on
+WrapTables  file:/etc/proftpd/hosts.allow file:/etc/proftpd/hosts.deny
+```
+
+**The `%U` variable** in file paths is replaced with the client's `USER` name, enabling per-user access files stored in a central location:
+
+```apacheconf
+WrapUserTables * file:/etc/proftpd/acls/%U.allow file:/etc/proftpd/acls/%U.deny
+```
+
+### mod_wrap2_sql: SQL-backed tables
+
+Uses the `sql:` source type. Requires `mod_sql` and a database backend module. The `WrapTables` directive references SQL queries configured in `mod_sql`.
+
+```apacheconf
+WrapEngine  on
+WrapTables  sql:/AllowGroup sql:/DenyGroup
+```
+
+SQL tables must be configured in the `mod_sql` section with appropriate `SQLNamedQuery` directives.
+
+### mod_wrap2_redis: Redis-backed tables
+
+Uses the `redis:` source type. Requires `mod_redis`. Access lists are stored as Redis sets or lists.
+
+```apacheconf
+WrapEngine  on
+WrapTables  redis:proftpd:allow redis:proftpd:deny
+```
+
+---
+
+## Access rule patterns
+
+The allow/deny table entries support the following patterns (compatible with `hosts_access(5)` syntax):
+
+| Pattern | Matches |
+|---|---|
+| `192.168.1.` | Any IP starting with `192.168.1.` |
+| `.example.com` | Any hostname in the `example.com` domain |
+| `192.168.1.0/255.255.255.0` | IPv4 net/mask range |
+| `[3ffe:505:2:1::]/64` | IPv6 prefix match |
+| `ALL` | Every client |
+| `LOCAL` | Clients with no dot in their hostname |
+| `UNKNOWN` | Clients with unknown hostname or address |
+| `KNOWN` | Clients with known hostname and address |
+| `PARANOID` | Clients whose hostname does not match their address |
+
+Use the `EXCEPT` operator to exclude sub-lists:
+
+```text
+proftpd: .example.com EXCEPT bad.example.com
+```
+
+---
+
+## Complete example
+
+```apacheconf
+<IfModule mod_wrap2.c>
+  WrapEngine  on
+  WrapLog     /var/log/proftpd/wrap.log
+
+  # Use the proftpd service name (default)
+  WrapServiceName proftpd
+
+  # Server-wide rules: allow specific networks, deny everything else
+  WrapTables  file:/etc/proftpd/hosts.allow builtin:all
+
+  # Per-user tables for staff accounts (files in home directories)
+  WrapUserTables alice|bob|carol \
+    file:~/ftpd.allow \
+    file:~/ftpd.deny
+
+  # Messages
+  WrapAllowMsg "Access granted for '%u'"
+  WrapDenyMsg  "Access denied for '%u'"
+</IfModule>
+```
+
+**`/etc/proftpd/hosts.allow`:**
+
+```text
+proftpd: 10.0.0.0/255.0.0.0
+proftpd: 192.168.0.0/255.255.0.0
+proftpd: .trusted-partner.example
+```
+
+<Tip>
+To implement a "mostly closed" policy that denies all hosts not explicitly listed in the allow file, use `builtin:all` as the deny table. This avoids the need for a static deny file that always says `ALL: ALL`.
+</Tip>

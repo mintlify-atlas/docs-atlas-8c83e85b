@@ -1,0 +1,342 @@
+---
+title: "mod_auth: authentication and authorization"
+description: "Reference for mod_auth directives controlling user authentication, login limits, access control, and session placement in ProFTPD."
+keywords: ["proftpd", "mod_auth", "authentication", "login", "DefaultRoot", "MaxClients", "RequireValidShell"]
+---
+
+The `mod_auth` module handles user authentication, login policy, and session placement for ProFTPD. It is compiled by default and provides the directives that determine who can log in, how many sessions are allowed, where users are placed after login, and how the server communicates authentication outcomes to clients.
+
+---
+
+## Authentication order
+
+<ParamField path="AuthOrder" type="string" default="mod_auth_file.c mod_auth_unix.c">
+  Sets the list of authentication modules and the order in which they are consulted. Module names must be the full source file name (e.g. `mod_auth_unix.c`). Do not include `mod_auth.c` itself.
+
+  Append `*` to a module name to make it **authoritative** — if that module rejects the login, no further modules are tried.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  # Use only file-based auth, not /etc/passwd
+  AuthOrder mod_auth_file.c
+
+  # Try SQL first, then fall back to LDAP
+  AuthOrder mod_sql.c mod_ldap.c
+
+  # Make PAM authoritative — failed PAM check = rejected login
+  AuthOrder mod_auth_pam.c* mod_auth_unix.c
+  ```
+
+  <Note>
+  Do not use `mod_auth_pam.c` as the only module — it does not supply all the user information ProFTPD needs on its own.
+  </Note>
+</ParamField>
+
+---
+
+## Login policy
+
+<ParamField path="MaxLoginAttempts" type="number" default="3">
+  Maximum number of authentication attempts allowed on a single TCP connection. After exceeding this limit the client is disconnected.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  MaxLoginAttempts 3
+  ```
+</ParamField>
+
+<ParamField path="RequireValidShell" type="boolean" default="on">
+  When `on`, users whose login shell is not listed in `/etc/shells` are denied access. Set to `off` for users whose accounts were created without a real shell (e.g. FTP-only accounts).
+
+  If `/etc/shells` does not exist, all shells are assumed valid.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  # Allow FTP-only accounts that use /sbin/nologin
+  RequireValidShell off
+  ```
+</ParamField>
+
+<ParamField path="UseFtpUsers" type="boolean" default="on">
+  When `on`, ProFTPD checks `/etc/ftpusers` during authentication. Any user listed in that file is denied access. Set to `off` to ignore the file.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  # Do not consult /etc/ftpusers
+  UseFtpUsers off
+  ```
+</ParamField>
+
+<ParamField path="AllowEmptyPasswords" type="boolean" default="on">
+  Controls whether ProFTPD accepts empty (blank) passwords. For backward compatibility the default is `on`. Applies to SFTP password logins as well.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  AllowEmptyPasswords off
+  ```
+</ParamField>
+
+<ParamField path="MaxPasswordSize" type="number" default="1024">
+  Maximum accepted password length in bytes. Passwords longer than this are silently truncated/ignored. Protects against CPU-exhaustion attacks targeting `crypt(3)`.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+</ParamField>
+
+---
+
+## Concurrent session limits
+
+<ParamField path="MaxClients" type="string">
+  Maximum number of **authenticated** clients for a server or `<Anonymous>` context. Additional clients receive a configurable error message before disconnection. Use `"none"` to remove an inherited limit.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  MaxClients 100 "Sorry, the server is full (%m users connected)."
+  ```
+</ParamField>
+
+<ParamField path="MaxClientsPerHost" type="string">
+  Maximum authenticated clients from a single remote host.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  MaxClientsPerHost 3 "Only 3 connections per host allowed."
+  ```
+</ParamField>
+
+<ParamField path="MaxClientsPerUser" type="string">
+  Maximum simultaneous sessions using the same username.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  MaxClientsPerUser 1
+  ```
+</ParamField>
+
+<ParamField path="MaxClientsPerClass" type="string">
+  Maximum simultaneous sessions from a named connection `<Class>`.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+</ParamField>
+
+<ParamField path="MaxConnectionsPerHost" type="string">
+  Maximum **unauthenticated** (pre-login) connections from a single host. Limits connection-level abuse before authentication completes.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  MaxConnectionsPerHost 10
+  ```
+</ParamField>
+
+<ParamField path="MaxHostsPerUser" type="string">
+  Maximum number of distinct hosts from which a given username can be simultaneously logged in.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+</ParamField>
+
+---
+
+## Session placement
+
+<ParamField path="DefaultRoot" type="string">
+  Chroots the session to the given path after authentication, restricting the user to that directory tree. Use `~` for the user's home directory. An optional group expression limits which users the rule applies to.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  # Chroot all users to their home directory
+  DefaultRoot ~
+
+  # Chroot members of group ftponly; everyone else is unrestricted
+  DefaultRoot ~ ftponly
+  ```
+</ParamField>
+
+<ParamField path="DefaultChdir" type="string">
+  Changes the working directory immediately after login without a chroot. The path can be relative to the home directory.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  DefaultChdir /var/www admin
+  DefaultChdir ~/public_ftp
+  ```
+</ParamField>
+
+---
+
+## Session timeouts
+
+<ParamField path="TimeoutLogin" type="number" default="300">
+  Maximum seconds allowed for a client to complete authentication. The timer runs from first connection until a successful `USER`/`PASS` exchange. Maximum value is 65535.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  TimeoutLogin 120
+  ```
+</ParamField>
+
+<ParamField path="TimeoutSession" type="number" default="0 (unlimited)">
+  Maximum session duration in seconds after successful authentication. Zero means no limit.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+</ParamField>
+
+---
+
+## Username aliasing
+
+<ParamField path="UserAlias" type="string">
+  Maps an alias username to a real system username. The classic use is mapping `anonymous` to the `ftp` system account.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  <Anonymous ~ftp>
+    User ftp
+    UserAlias anonymous ftp
+    ...
+  </Anonymous>
+  ```
+</ParamField>
+
+<ParamField path="AuthAliasOnly" type="boolean" default="off">
+  When `on`, only aliased usernames (those mapped by `UserAlias`) are accepted for login. Non-aliased usernames are ignored entirely in that context.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+</ParamField>
+
+<ParamField path="AuthUsingAlias" type="boolean" default="off">
+  When `on` inside `<Anonymous>`, password verification uses the **alias** name rather than the real underlying username.
+
+  **Context:** `<Anonymous>`
+
+  ```apacheconf
+  <Anonymous ~ftp>
+    AnonRequirePassword on
+    AuthAliasOnly on
+    AuthUsingAlias on
+    UserAlias fred nobody
+    UserAlias jenn nobody
+  </Anonymous>
+  ```
+</ParamField>
+
+---
+
+## Access denial and grant messages
+
+<ParamField path="AccessDenyMsg" type="string">
+  Replaces the default `530 Login failed` message. The variable `%u` expands to the attempted username.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  AccessDenyMsg "%u is not authorized to access this server."
+  ```
+</ParamField>
+
+<ParamField path="AccessGrantMsg" type="string">
+  Replaces the default `230` success message. The variable `%u` expands to the authenticated username.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  AccessGrantMsg "Welcome, %u!"
+  ```
+</ParamField>
+
+---
+
+## Foreign address transfers
+
+<ParamField path="AllowForeignAddress" type="string" default="off">
+  By default ProFTPD rejects `PORT`/`EPRT` commands that specify an IP address different from the client's control connection address (prevents "bounce attacks"). Setting this to `on` permits site-to-site (FXP) transfers. You can also supply a `<Class>` name to allow foreign addresses only from that class.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  <Class allowed-fxps>
+    From 172.16.0.0/16
+  </Class>
+
+  AllowForeignAddress allowed-fxps
+  ```
+
+  <Warning>
+  Enabling `AllowForeignAddress` globally is a security risk. Prefer a class-based restriction when FXP transfers are genuinely required.
+  </Warning>
+</ParamField>
+
+---
+
+## System log integration
+
+<ParamField path="WtmpLog" type="boolean" default="on">
+  Controls whether ProFTPD writes login records to the system `wtmp` file (used by `last`).
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  WtmpLog off
+  ```
+</ParamField>
+
+<ParamField path="UseLastlog" type="boolean" default="off">
+  When `on`, ProFTPD updates `/var/log/lastlog` with FTP login records.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  UseLastlog on
+  ```
+</ParamField>
+
+---
+
+## Home directory creation
+
+<ParamField path="CreateHome" type="string" default="off">
+  Automatically creates a user's home directory at login time if it does not exist. Supports optional skeleton directory, permissions mode, and intermediate directory permissions.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  # Create home with 700 permissions and skeleton files
+  CreateHome on skel /etc/ftpd/skel
+
+  # Ensure intermediate directories are 755
+  CreateHome on dirmode 755
+  ```
+</ParamField>
+
+---
+
+## Root login and privilege
+
+<ParamField path="RootLogin" type="boolean" default="off">
+  Allows the `root` user to authenticate via FTP. Even when enabled, a security notice is logged. Use with extreme caution.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+</ParamField>
+
+<ParamField path="RootRevoke" type="string" default="on (since 1.3.7)">
+  Drops root privileges after authentication. Since ProFTPD 1.3.7, this defaults to `on` using the `UseNonCompliantActiveTransfers` behavior (active data transfers are permitted, but the source port is not forced to be `L-1`).
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  # Drop root and allow active transfers from non-standard source port
+  RootRevoke UseNonCompliantActiveTransfers
+  ```
+</ParamField>

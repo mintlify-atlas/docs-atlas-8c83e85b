@@ -1,0 +1,103 @@
+---
+title: "Authentication in ProFTPD: how it works"
+description: "ProFTPD's multi-module authentication pipeline supports Unix, PAM, flat files, SQL, LDAP, and RADIUS backends, checked in a configurable order."
+keywords: ["authentication", "AuthOrder", "mod_auth_unix", "mod_auth_pam", "mod_auth_file", "mod_sql", "mod_ldap", "mod_radius", "virtual users"]
+---
+
+ProFTPD separates authentication (verifying who a user is) from authorization (determining what they can do) and routes both through a pluggable module system. When a client logs in, ProFTPD queries each configured authentication module in turn until one accepts or rejects the user. This design lets you mix and match backends — for example, checking a SQL database first, then falling back to system accounts — without patching the server.
+
+## Authentication vs. authorization
+
+**Authentication** answers: "Is this user who they claim to be?" Each auth module can verify the password and confirm the user exists.
+
+**Authorization** happens after a successful login. ProFTPD evaluates `<Limit>` blocks, `DefaultRoot` jails, `AllowUser`/`DenyUser` rules, and other access controls to decide what the authenticated user is permitted to do.
+
+## The authentication pipeline
+
+ProFTPD asks every configured authentication module about a given user, stopping when one returns a definitive answer. The order modules are checked depends on the order they appear in the `--with-modules` compile option, unless you override it with `AuthOrder`.
+
+```apacheconf
+# Check SQL tables first, then fall back to system /etc/passwd
+AuthOrder mod_sql.c mod_auth_unix.c
+```
+
+You can mark a module as **authoritative** by appending `*` to its name. If that module does not know the user, ProFTPD stops immediately rather than querying further modules:
+
+```apacheconf
+# PAM must pass; if it fails, the login is rejected regardless of other modules
+AuthOrder mod_auth_pam.c* mod_auth_unix.c
+```
+
+<Warning>
+Never include `mod_auth.c` in an `AuthOrder` directive. `mod_auth.c` is the core authentication driver, not a backend module.
+</Warning>
+
+## Available backends
+
+ProFTPD ships with several authentication modules:
+
+| Module | Source | Notes |
+|--------|--------|-------|
+| `mod_auth_unix` | `/etc/passwd`, `/etc/shadow` | Compiled by default |
+| `mod_auth_pam` | PAM (Pluggable Authentication Modules) | Compiled automatically when PAM is available |
+| `mod_auth_file` | Flat files (`AuthUserFile`, `AuthGroupFile`) | Compiled by default |
+| `mod_sql` | MySQL, PostgreSQL, SQLite | Requires `--with-modules=mod_sql:mod_sql_mysql` or similar |
+| `mod_ldap` | LDAP directories, Active Directory | Contrib module |
+| `mod_radius` | RADIUS servers | Contrib module |
+
+<Note>
+`mod_auth_pam` is not a full authentication module. It can verify passwords via PAM, but it cannot provide the user's UID, GID, home directory, or shell. It must be combined with another module such as `mod_auth_unix`.
+</Note>
+
+## Controlling module order
+
+By default, ProFTPD checks `mod_auth_file` before `mod_auth_unix` (in the default build). If any module authenticates the user, the login succeeds. To restrict ProFTPD to a single source:
+
+```apacheconf
+# Only allow users defined in the AuthUserFile; ignore /etc/passwd
+AuthOrder mod_auth_file.c
+```
+
+Different `<VirtualHost>` blocks can have different `AuthOrder` settings, which lets you run one virtual host backed by SQL and another backed by flat files on the same server.
+
+## Username mapping with UserAlias
+
+`UserAlias` maps an incoming login name to a different real username, without creating an extra account:
+
+```apacheconf
+# Allow logins as "anonymous" to be handled by the "ftp" account
+UserAlias anonymous ftp
+```
+
+This is most commonly used inside `<Anonymous>` blocks, but works at the server level too.
+
+## Limiting login attempts
+
+`MaxLoginAttempts` controls how many failed password attempts are allowed on a single TCP connection before ProFTPD disconnects the client. The default is 3.
+
+```apacheconf
+# Disconnect after 5 failed attempts
+MaxLoginAttempts 5
+```
+
+## Compile-time module control
+
+The `configure` script automatically detects PAM support and includes `mod_auth_pam` when available. To disable it:
+
+```bash
+./configure --disable-auth-pam
+```
+
+To include SQL authentication, specify both the generic module and a database backend:
+
+```bash
+./configure --with-modules=mod_sql:mod_sql_mysql
+```
+
+Contrib modules like `mod_ldap` and `mod_radius` are included with the ProFTPD source under `contrib/` and must be listed explicitly in `--with-modules`.
+
+## Related pages
+
+- [Unix and PAM authentication](/authentication/pam-unix) — configure `mod_auth_unix` and `mod_auth_pam`
+- [SQL and LDAP backends](/authentication/sql-ldap) — authenticate against databases or directories
+- [Virtual users](/authentication/virtual-users) — create FTP-only accounts outside `/etc/passwd`

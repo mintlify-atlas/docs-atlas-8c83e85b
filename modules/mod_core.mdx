@@ -1,0 +1,402 @@
+---
+title: "mod_core: ProFTPD core configuration directives"
+description: "Reference for mod_core directives covering server identity, network settings, process control, configuration contexts, sessions, and file handling."
+keywords: ["proftpd", "mod_core", "configuration", "directives", "VirtualHost", "ServerName", "DefaultRoot"]
+---
+
+The `mod_core` module is the heart of ProFTPD's configuration system. It is always compiled in and handles most of the fundamental FTP commands, plus all the core directives used to define server identity, network binding, process behavior, configuration structure, session timeouts, and file access rules. Understanding `mod_core` directives is the prerequisite for working with any other part of ProFTPD configuration.
+
+---
+
+## Server identity
+
+These directives control how the server presents itself to connecting clients.
+
+<ParamField path="ServerName" type="string" default='"ProFTPD"'>
+  Sets the human-readable name of the server displayed to clients in `HELP` and `STAT` responses.
+
+  ```apacheconf
+  ServerName "My FTP Server"
+  ```
+</ParamField>
+
+<ParamField path="ServerIdent" type="string" default='"ProFTPD Server (server name) [hostname]"'>
+  Controls the FTP banner displayed to clients on initial connection. Set `off` to suppress version/hostname info, or `on "string"` to display a custom banner.
+
+  Supported variables: `%L` (server IP), `%V` (FQDN), `%v` (ServerName), `%{version}` (ProFTPD version).
+
+  ```apacheconf
+  # Minimal banner — reveals nothing about the server
+  ServerIdent on "FTP Server ready."
+  ```
+</ParamField>
+
+<ParamField path="ServerAdmin" type="string" default="root@host">
+  Sets the email address of the server administrator. This is informational only.
+
+  ```apacheconf
+  ServerAdmin ftp@example.com
+  ```
+</ParamField>
+
+<ParamField path="ServerType" type="string" default="standalone">
+  Sets the operating mode. Use `standalone` to run as a self-daemonizing process, or `inetd` to accept connections from `inetd`/`xinetd`.
+
+  ```apacheconf
+  ServerType standalone
+  ```
+</ParamField>
+
+<ParamField path="DefaultServer" type="boolean" default="off">
+  When `on`, this server configuration handles connections to unknown IP addresses that do not match any `<VirtualHost>`. Only one server configuration may have `DefaultServer on`.
+
+  ```apacheconf
+  DefaultServer on
+  ```
+</ParamField>
+
+---
+
+## Network settings
+
+<ParamField path="Port" type="number" default="21">
+  TCP port the server listens on in standalone mode. Setting `Port 0` disables a server or virtual host.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  Port 21
+  ```
+</ParamField>
+
+<ParamField path="PassivePorts" type="string">
+  Restricts the port range used for passive (`PASV`/`EPSV`) data connections. Both bounds are inclusive. Use the IANA ephemeral range for best results.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  PassivePorts 49152 65534
+  ```
+
+  <Note>
+  ProFTPD does not pre-bind to these ports. A larger range reduces the chance of exhaustion under load. There is no security benefit to a narrow range.
+  </Note>
+</ParamField>
+
+<ParamField path="MasqueradeAddress" type="string">
+  Instructs ProFTPD to advertise a different IP address in `PASV`/`EPSV` responses — necessary when the server is behind NAT. Accepts an IP address, DNS hostname, or network interface name.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  MasqueradeAddress nat-gw.example.com
+  # Or use an interface name
+  MasqueradeAddress eth0
+  ```
+</ParamField>
+
+<ParamField path="SocketBindTight" type="boolean" default="off">
+  When `on`, ProFTPD binds each listening socket to its specific IP address rather than the wildcard address. Useful when sharing a port with another daemon on a different IP.
+
+  **Context:** server config only
+
+  ```apacheconf
+  SocketBindTight on
+  ```
+</ParamField>
+
+<ParamField path="UseIPv6" type="boolean" default="on">
+  Enables or disables IPv6 support. Can also be controlled with the `-4` / `-6` command-line flags.
+
+  **Context:** server config only
+</ParamField>
+
+---
+
+## Process settings
+
+<ParamField path="User" type="string">
+  The username (UID) that ProFTPD runs as after startup. Use together with `Group`. ProFTPD starts as root, binds to port 21, then drops to this user.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  User  nobody
+  Group nogroup
+  ```
+</ParamField>
+
+<ParamField path="Group" type="string">
+  The group name (GID) that ProFTPD runs as after startup.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+</ParamField>
+
+<ParamField path="MaxInstances" type="number">
+  Maximum number of simultaneous child (session) processes when running in standalone mode. Prevents fork-bomb attacks. No default — you **should** set this.
+
+  **Context:** server config only
+
+  ```apacheconf
+  MaxInstances 150
+  ```
+
+  <Warning>
+  Without `MaxInstances`, a flood of connections can exhaust system resources. Set this to a value appropriate for your server's capacity.
+  </Warning>
+</ParamField>
+
+<ParamField path="PidFile" type="string" default="$prefix/var/proftpd.pid">
+  Path where the daemon writes its process ID. Used to send `SIGHUP` to reload configuration and reopen log files.
+
+  **Context:** server config only
+
+  ```apacheconf
+  PidFile /var/run/proftpd/proftpd.pid
+  ```
+</ParamField>
+
+<ParamField path="ScoreboardFile" type="string" default="/usr/local/var/proftpd.scoreboard">
+  Path of the runtime scoreboard file used to track active sessions. Required for `MaxClients`, `ftpwho`, `ftptop`, and `ftpcount` to work. Must not be on a network filesystem.
+
+  **Context:** server config only
+
+  ```apacheconf
+  ScoreboardFile /var/run/proftpd/proftpd.scoreboard
+  ```
+</ParamField>
+
+---
+
+## Configuration contexts
+
+These block directives create scoped configuration sections.
+
+### `<VirtualHost>`
+
+```apacheconf
+<VirtualHost ip-address|dns-name ...>
+  ServerName "My Virtual FTP"
+  Port 21
+  ...
+</VirtualHost>
+```
+
+Creates an independent configuration block that applies to connections arriving at a specific IP address or hostname. Multiple addresses can be listed. Use `Port 0` inside a `<VirtualHost>` to disable it.
+
+### `<Global>`
+
+```apacheconf
+<Global>
+  MaxLoginAttempts 3
+  ...
+</Global>
+```
+
+Directives inside `<Global>` apply to the main server **and** all `<VirtualHost>` configurations. Multiple `<Global>` blocks are merged at startup.
+
+### `<Anonymous>`
+
+```apacheconf
+<Anonymous /var/ftp>
+  User  ftp
+  Group ftp
+  UserAlias anonymous ftp
+  <Limit WRITE>
+    DenyAll
+  </Limit>
+</Anonymous>
+```
+
+Creates an anonymous FTP login rooted at the specified directory via `chroot(2)`. The directory parameter is the chroot target. Requires `User`/`Group` directives to set the running UID after chroot.
+
+### `<Directory>`
+
+```apacheconf
+<Directory /home/*/public_ftp>
+  HideNoAccess on
+</Directory>
+```
+
+Applies directives to a path and all sub-directories. Uses a "closest match" algorithm. Paths beginning with `~` (without a username) are deferred until authentication, which allows per-user home directory configuration.
+
+### `<Limit>`
+
+```apacheconf
+<Limit WRITE DELETE>
+  DenyAll
+</Limit>
+```
+
+Restricts one or more FTP commands within its parent context. The `cmd-list` can include individual commands (`RETR`, `STOR`, `DELE`, etc.) or group keywords (`READ`, `WRITE`, `DIRS`, `LOGIN`, `ALL`).
+
+Access control within `<Limit>` is set by `Allow`/`Deny`/`Order`, `AllowUser`/`DenyUser`, `AllowGroup`/`DenyGroup`, and `AllowAll`/`DenyAll`.
+
+### `<IfModule>`
+
+```apacheconf
+<IfModule mod_tls.c>
+  TLSEngine on
+  TLSRequired on
+</IfModule>
+```
+
+Encloses directives that are parsed only if the named module is loaded. Prefix with `!` to test for module absence. This is not a separate configuration context — it is a conditional parse gate.
+
+### `<IfDefine>`
+
+```apacheconf
+<IfDefine USE_TLS>
+  TLSEngine on
+</IfDefine>
+```
+
+Encloses directives that are parsed only if the named label is defined (via `Define` in the config file, or `-D label` on the command line). Prefix with `!` to test for the label being absent.
+
+---
+
+## Session timeouts
+
+| Directive | Default | Description |
+|---|---|---|
+| `TimeoutLogin seconds` | 300 | Max seconds a client may spend authenticating before being disconnected |
+| `TimeoutIdle seconds` | 600 | Max seconds of inactivity on both control and data connections |
+
+<Note>
+`TimeoutNoTransfer` and `TimeoutStalled` are provided by `mod_xfer`. `TimeoutLogin` is provided by `mod_auth`.
+</Note>
+
+```apacheconf
+TimeoutLogin  120
+TimeoutIdle   300
+```
+
+---
+
+## Session placement
+
+<ParamField path="DefaultRoot" type="string">
+  Chroots the authenticated session to the specified path, restricting the user to that directory tree. The special value `~` chroots to the user's home directory. An optional group expression limits which users the directive applies to.
+
+  **Module:** mod_auth | **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  # Chroot all users to their home directory
+  DefaultRoot ~
+
+  # Chroot only members of group "ftponly"
+  DefaultRoot ~ ftponly
+  ```
+</ParamField>
+
+<ParamField path="DefaultChdir" type="string">
+  Changes the working directory immediately after login, without a chroot. The path can be relative to the user's home directory.
+
+  **Module:** mod_auth | **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  DefaultChdir /var/www admin
+  DefaultChdir ~/public_ftp
+  ```
+</ParamField>
+
+---
+
+## File settings
+
+<ParamField path="Umask" type="string">
+  Sets the umask applied to newly uploaded files. An optional second value sets a separate umask for newly created directories. Values must be octal.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `.ftpaccess`
+
+  ```apacheconf
+  # Files: 0644, directories: 0755
+  Umask 0022 0022
+  ```
+</ParamField>
+
+<ParamField path="AllowOverwrite" type="boolean" default="off">
+  Permits clients to overwrite existing files with `STOR`. Disabled by default.
+
+  **Module:** mod_xfer | **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  AllowOverwrite on
+  ```
+</ParamField>
+
+<ParamField path="HideFiles" type="string">
+  Hides files matching a regular expression from `LIST`/`NLST` output. Hidden files can still be accessed by other FTP commands. Prefix with `!` to invert the match. Use `none` to disable inherited hiding.
+
+  **Context:** `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  <Directory />
+    HideFiles (\.conf|passwd)$
+  </Directory>
+  ```
+</ParamField>
+
+<ParamField path="HideNoAccess" type="boolean">
+  Hides files and directories from listings when the current user has no access. The files still exist and still return "Permission denied" if accessed directly — `IgnoreHidden` is required to make them fully invisible.
+
+  **Context:** `<Anonymous>`, `<Directory>`
+
+  ```apacheconf
+  HideNoAccess on
+  ```
+</ParamField>
+
+<ParamField path="PathAllowFilter" type="string">
+  A regular expression that uploaded file paths **must match**. Paths that do not match return "Forbidden filename" to the client. Supports `nocase`/`NC` flag.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  # Only allow alphanumeric filenames with common extensions
+  PathAllowFilter ^[A-Za-z0-9._-]+$
+  ```
+</ParamField>
+
+<ParamField path="PathDenyFilter" type="string">
+  A regular expression that uploaded file paths **must not match**. Useful for blocking `.htaccess` and `.ftpaccess` uploads.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  PathDenyFilter "(\.ftpaccess|\.htaccess)$"
+  ```
+</ParamField>
+
+---
+
+## Include directive
+
+```apacheconf
+Include /etc/proftpd/conf/tls.conf
+Include /etc/proftpd/conf/vhosts/*.conf
+```
+
+Includes one or more configuration files at the point where the directive appears. Supports shell glob patterns (matched files are read in alphabetical order) and directory paths. The path must be absolute.
+
+<Tip>
+Use `Include` to split large configurations into per-feature files (e.g., `tls.conf`, `sftp.conf`, `vhosts.conf`). This makes configuration easier to review and maintain.
+</Tip>
+
+---
+
+## DNS and access control
+
+<ParamField path="UseReverseDNS" type="boolean" default="on">
+  Controls whether ProFTPD performs reverse DNS lookups on connecting clients. Disable to avoid connection delays when DNS is slow or unavailable. The `%h` `LogFormat` variable falls back to the IP address when `UseReverseDNS off`.
+
+  **Context:** server config only
+
+  ```apacheconf
+  UseReverseDNS off
+  ```
+
+  <Warning>
+  Reverse DNS lookups can cause stalls during connection setup, particularly for chrooted sessions where `/etc/hosts` is unavailable.
+  </Warning>
+</ParamField>

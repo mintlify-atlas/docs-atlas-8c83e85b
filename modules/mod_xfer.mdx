@@ -1,0 +1,242 @@
+---
+title: "mod_xfer: file transfer configuration"
+description: "Reference for mod_xfer directives controlling FTP file uploads, downloads, restart behavior, hidden stores, size limits, and transfer rate throttling."
+keywords: ["proftpd", "mod_xfer", "file transfer", "upload", "download", "TransferRate", "HiddenStores", "AllowOverwrite"]
+---
+
+The `mod_xfer` module handles all FTP data transfer commands — `RETR` (download), `STOR`/`APPE` (upload), `STOU` (unique store), and related operations. It is always compiled in and provides directives for controlling overwrites, resumable transfers, atomic uploads via hidden temporary files, file size limits, bandwidth throttling, and data connection timeouts.
+
+---
+
+## Overwrite and restart
+
+<ParamField path="AllowOverwrite" type="boolean" default="off">
+  Permits clients to replace existing files with `STOR`. By default, FTP clients cannot overwrite files.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  AllowOverwrite on
+  ```
+</ParamField>
+
+<ParamField path="AllowRetrieveRestart" type="boolean" default="on">
+  Allows clients to resume interrupted downloads via the FTP `REST` command. Enabled by default so clients can pick up where they left off.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+</ParamField>
+
+<ParamField path="AllowStoreRestart" type="boolean" default="off">
+  Allows clients to resume interrupted uploads via `REST`. Disabled by default. Be careful enabling this in anonymous upload directories — it lets anyone extend or corrupt previously uploaded files.
+
+  Automatically disabled when `HiddenStores` is enabled.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+</ParamField>
+
+---
+
+## Atomic uploads with hidden stores
+
+<ParamField path="HiddenStores" type="string" default="off">
+  Enables two-phase uploads: the file is first stored under a hidden temporary name (default prefix `.in.`, suffix `.`) and then atomically renamed to the target filename once the upload completes successfully. This prevents clients or other processes from reading an incomplete file.
+
+  When `HiddenStores` is on, `DeleteAbortedStores` is automatically enabled and `REST` (upload resume) is blocked.
+
+  Supports custom prefix and/or suffix (since 1.3.3rc2/1.3.5rc2). Use `%P` in the prefix or suffix to embed the session PID.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`
+
+  ```apacheconf
+  # Default two-phase behavior
+  HiddenStores on
+
+  # Custom prefix only
+  HiddenStores filepart-
+
+  # Custom prefix and suffix
+  HiddenStores incoming- .lock
+
+  # PID in the name to avoid collisions after crashes
+  HiddenStores .in. .%P
+  ```
+
+  <Note>
+  If the temporary filename already exists (e.g. after a server crash), the upload will fail until the stale file is removed. Consider using `%P` in the name to reduce this risk.
+  </Note>
+</ParamField>
+
+<ParamField path="DeleteAbortedStores" type="boolean" default="off">
+  When `on`, partially uploaded files are deleted if the client aborts the transfer with `ABOR`. Does not affect files interrupted by connection failure. Automatically `on` when `HiddenStores` is enabled.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  DeleteAbortedStores on
+  ```
+</ParamField>
+
+---
+
+## File size limits
+
+Both directives accept a size in the form `number units` where units are `B` (bytes), `Kb`, `Mb`, or `Gb` (case-insensitive). A `*` value removes an inherited limit. An optional user/group/class qualifier scopes the limit.
+
+<ParamField path="MaxRetrieveFileSize" type="string">
+  Maximum size of a single download. Transfers exceeding this size are rejected before any data is sent.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  # Block downloads larger than 1 GB
+  MaxRetrieveFileSize 1 Gb
+
+  # Limit user fred to 50 KB; no limit for everyone else
+  MaxRetrieveFileSize 50 Kb user fred
+  MaxRetrieveFileSize *
+  ```
+</ParamField>
+
+<ParamField path="MaxStoreFileSize" type="string">
+  Maximum size of a single upload. The transfer is aborted once this byte count is exceeded. Because FTP clients do not send file sizes in advance, the limit is enforced mid-transfer.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  MaxStoreFileSize 100 Mb
+
+  # Limit anonymous uploads to 50 KB
+  MaxStoreFileSize 50 Kb user anonymous
+  MaxStoreFileSize *
+  ```
+
+  <Note>
+  `MaxStoreFileSize` cannot prevent the client from sending bytes over the network — it only triggers an abort after the server has already received data beyond the limit.
+  </Note>
+</ParamField>
+
+---
+
+## Transfer rate throttling
+
+### `TransferRate`
+
+```apacheconf
+TransferRate cmd-list kbytes-per-sec[:free-bytes] [user|group|class expression]
+```
+
+Limits data transfer speed for the specified commands (`APPE`, `RETR`, `STOR`, `STOU`). The rate is in kilobytes per second. The optional `free-bytes` value allows small files to transfer at full speed before the rate limit kicks in. Limits apply per session, not across the whole server.
+
+**Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+```apacheconf
+# Limit all downloads to 1.5 KB/s
+TransferRate RETR 1.5
+
+# Throttle large uploads for a specific class; allow 1024 bytes free
+<IfClass uploaders>
+  TransferRate APPE,STOR 8.0:1024
+</IfClass>
+```
+
+<Tip>
+Use `TransferRate` with `mod_ifsession` to apply different rates to different users or groups without duplicating virtual host configuration.
+</Tip>
+
+---
+
+## Unique file uploads
+
+<ParamField path="StoreUniquePrefix" type="string">
+  Configures the prefix used for filenames generated by the `STOU` (store unique) FTP command. The last six characters are always random. Slash characters are not allowed in the prefix.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  StoreUniquePrefix upload_
+  ```
+</ParamField>
+
+---
+
+## Transfer timeouts
+
+<ParamField path="TimeoutNoTransfer" type="number" default="300">
+  Maximum seconds a logged-in client can remain connected without initiating a data transfer (file download/upload or directory listing). After this time the session is closed.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  TimeoutNoTransfer 180
+  ```
+</ParamField>
+
+<ParamField path="TimeoutStalled" type="number" default="3600">
+  Maximum seconds a data connection can remain open with no actual data being transferred (a "stalled" transfer). Zero disables the stall timeout entirely — not recommended.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  TimeoutStalled 120
+  ```
+</ParamField>
+
+---
+
+## Concurrent transfer limits
+
+<ParamField path="MaxTransfersPerHost" type="string">
+  Limits simultaneous data transfers from a single remote host. The `cmd-list` is a comma-separated list of transfer commands (`APPE`, `RETR`, `STOR`, `STOU`).
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  # Limit each host to 2 simultaneous downloads
+  MaxTransfersPerHost RETR 2
+
+  # Limit uploads
+  MaxTransfersPerHost APPE,STOR,STOU 1
+  ```
+</ParamField>
+
+<ParamField path="MaxTransfersPerUser" type="string">
+  Limits simultaneous data transfers for a single username.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  MaxTransfersPerUser RETR 3
+  ```
+</ParamField>
+
+---
+
+## Transfer mode
+
+<ParamField path="DefaultTransferMode" type="string" default="ascii">
+  Sets the initial data transfer mode. Per RFC 959, the default is `ascii` (CRLF translation). Change to `binary` to avoid unexpected line-ending conversions for binary files transferred by clients that do not explicitly set the type.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  DefaultTransferMode binary
+  ```
+</ParamField>
+
+---
+
+## Performance: sendfile
+
+<ParamField path="UseSendfile" type="string">
+  Controls use of the `sendfile(2)` system call for file downloads. `sendfile(2)` avoids copying data through userspace, reducing CPU usage and memory bandwidth. You can enable it unconditionally, disable it, or restrict it to files above a given size or percentage threshold.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  UseSendfile on
+  ```
+
+  <Note>
+  `sendfile(2)` is not available on all platforms and may not work with some filesystem types (e.g. NFS). If downloads appear corrupted or stall, try `UseSendfile off`.
+  </Note>
+</ParamField>

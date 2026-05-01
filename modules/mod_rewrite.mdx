@@ -1,0 +1,230 @@
+---
+title: "mod_rewrite: FTP path rewriting rules"
+description: "Configure mod_rewrite directives to transparently rewrite FTP file and directory paths using regex-based rules, conditions, and named lookup maps."
+keywords: ["proftpd mod_rewrite", "RewriteRule", "RewriteCondition", "RewriteMap", "ftp path rewriting", "proftpd.conf"]
+---
+
+`mod_rewrite` rewrites FTP commands on the fly before ProFTPD acts on them. Changes are transparent to the client — the FTP client sends its original command, `mod_rewrite` transforms the argument, and ProFTPD processes the modified version without the client ever seeing the difference. Common uses include normalizing filenames to uppercase or lowercase, stripping URL-encoded characters, translating Windows backslash paths to Unix slashes, and remapping login names.
+
+<Note>
+`mod_rewrite` is a contrib module and is not compiled by default. Build it with `./configure --with-modules=mod_rewrite`. It requires `HAVE_REGEX_H` — all modern Unix systems satisfy this requirement.
+</Note>
+
+## How rules are evaluated
+
+Each `RewriteRule` is optionally preceded by one or more `RewriteCondition` directives. A rule fires only when all preceding conditions match (by default; use `[OR]` to require just one). If a rule matches, its substitution string replaces the command's argument. Rules are evaluated in configuration file order.
+
+The typical structure is:
+
+```apacheconf
+RewriteCondition %m STOR          # condition: only for STOR commands
+RewriteRule ^(.*) ${map:$1}       # rule: apply a map to the argument
+```
+
+## Key directives
+
+### RewriteEngine
+
+Enables or disables the rewrite engine. Must be `on` for any rules to take effect.
+
+```apacheconf
+RewriteEngine on
+```
+
+### RewriteLog
+
+Path to a log file recording each rule evaluation. Set this during development and remove it in production — the log can become very large on busy servers.
+
+```apacheconf
+RewriteLog /var/log/proftpd/rewrite.log
+```
+
+### RewriteCondition
+
+Tests a condition before the next `RewriteRule`. The condition must be true for the rule to fire.
+
+```apacheconf
+RewriteCondition test-string condition-pattern [flags]
+```
+
+**Condition variables** — the `test-string` may include these variables:
+
+| Variable | Value |
+|---|---|
+| `%m` | FTP command name (e.g., `STOR`, `RETR`, `USER`) |
+| `%F` | Full path of the file argument |
+| `%f` | Filename portion only |
+| `%u` | Resolved/authenticated username |
+| `%U` | Original username as sent by the client |
+| `%h` | Remote client DNS hostname |
+| `%a` | Remote client IP address |
+| `%g` | Primary group of the authenticated user |
+| `%G` | Supplemental groups |
+| `%c` | Session class name |
+| `%v` | Server name |
+| `%p` | Local port |
+| `%P` | Current process ID |
+| `%w` | Rename-from path (for `RNTO` commands) |
+| `%{TIME}` | Timestamp as `YYYYMMDDHHmmss` |
+| `%{TIME_YEAR}` | Year (`YYYY`) |
+| `%{TIME_MON}` | Month (`MM`, 1–12) |
+| `%{TIME_DAY}` | Day of month (`DD`, 1–31) |
+| `%{TIME_HOUR}` | Hour (`HH`, 0–23) |
+| `%{TIME_MIN}` | Minute (`mm`, 0–59) |
+| `%{TIME_SEC}` | Second (`ss`, 0–60) |
+
+**Condition pattern** — a regular expression, or a lexicographic comparison using `<`, `>`, or `=` prefixes, or a filesystem test using `-d` (is directory), `-f` (is regular file), `-l` (is symlink), `-s` (has non-zero size).
+
+**Condition flags:**
+
+| Flag | Meaning |
+|---|---|
+| `[NC]` or `[nocase]` | Match case-insensitively |
+| `[OR]` | Combine this condition with the next using OR instead of AND |
+
+### RewriteRule
+
+Defines the rewrite transformation to apply when all preceding conditions match.
+
+```apacheconf
+RewriteRule pattern substitution [flags]
+```
+
+- `pattern` — a POSIX regular expression matched against the command argument. Capture groups `$1`–`$9` are available in the substitution.
+- `substitution` — the replacement string. Use `$0` for the full match, `$1`–`$9` for capture groups. Map lookups use the syntax `${mapname:key}`.
+
+**Rule flags:**
+
+| Flag | Meaning |
+|---|---|
+| `[L]` or `[last]` | Stop evaluating further rules after this one fires |
+| `[NS]` or `[nosubstitution]` | Apply conditions for matching only; do not modify the argument |
+| `[NC]` or `[nocase]` | Match the pattern case-insensitively |
+
+### RewriteMap
+
+Defines a named lookup map used in substitution strings with `${mapname:key}` syntax.
+
+```apacheconf
+RewriteMap mapname maptype:mapsource
+```
+
+**Built-in map types (`int:`):**
+
+| Map | Effect |
+|---|---|
+| `int:toupper` | Convert the key to uppercase |
+| `int:tolower` | Convert the key to lowercase |
+| `int:unescape` | URL-decode percent-encoded sequences |
+| `int:replaceall` | Replace all occurrences; syntax: `${replace:!input!from!to}` |
+
+**Flat file map (`txt:`):**
+
+Reads a text file with `key value` lines (one per line). Maps old values to new values.
+
+```apacheconf
+RewriteMap usermap txt:/etc/proftpd/usermap.txt
+```
+
+### RewriteMaxReplace
+
+Limits the number of substitution replacements applied to a single command argument. The default is the value of `PR_STR_MAX_REPLACEMENTS` compiled into ProFTPD.
+
+```apacheconf
+RewriteMaxReplace 256
+```
+
+## Example: normalizing uploaded filenames to uppercase
+
+```apacheconf
+<IfModule mod_rewrite.c>
+  RewriteEngine on
+  RewriteLog /var/log/proftpd/rewrite.log
+
+  RewriteMap uppercase int:toupper
+
+  # Apply uppercase to the filename portion only, not leading directories
+  RewriteCondition %m STOR
+  RewriteRule (.*/)?(.*)$ ${uppercase:$2}
+</IfModule>
+```
+
+## Example: remapping login names from a file
+
+Map old usernames to new ones transparently, without clients changing their credentials:
+
+```apacheconf
+<IfModule mod_rewrite.c>
+  RewriteEngine on
+
+  # usermap.txt contains lines like: oldname newname
+  RewriteMap usermap txt:/etc/proftpd/usermap.txt
+
+  RewriteCondition %m USER
+  RewriteRule (.*) ${usermap:$1}
+</IfModule>
+```
+
+The `usermap.txt` file format is a plain text file with space-separated key/value pairs:
+
+```
+alice   alicesmith
+bob     robert
+```
+
+## Example: translating Windows backslash paths
+
+Windows FTP clients sometimes send `CWD path\to\dir` with backslashes instead of forward slashes:
+
+```apacheconf
+<IfModule mod_rewrite.c>
+  RewriteEngine on
+
+  RewriteMap replace int:replaceall
+
+  # Match every command
+  RewriteCondition %m .*
+  RewriteRule (.*) "${replace:!$1!\\\\!/}"
+</IfModule>
+```
+
+<Note>
+Four consecutive backslashes are required in the configuration file: ProFTPD's parser reduces `\\\\` to `\\`, and the regex compiler then reduces that to a single literal backslash.
+</Note>
+
+## Example: redirecting uploads to a fixed directory
+
+Force all uploads to land in `/Incoming/` regardless of what path the client specifies:
+
+```apacheconf
+<IfModule mod_rewrite.c>
+  RewriteEngine on
+
+  RewriteCondition %m STOR
+  RewriteRule (.*/)?(.*) /Incoming/$2
+</IfModule>
+```
+
+## Example: auto-timestamping uploaded files
+
+Append the upload date to every stored filename using the time variables:
+
+```apacheconf
+<IfModule mod_rewrite.c>
+  RewriteEngine on
+  RewriteLog /var/log/proftpd/rewrite.log
+
+  RewriteCondition %m STOR
+  RewriteRule (.*) $1.%{TIME_DAY}-%{TIME_MON}-%{TIME_YEAR}
+</IfModule>
+```
+
+A file uploaded as `report.pdf` is stored as `report.pdf.15-05-2026`.
+
+<Tip>
+Always define a `RewriteCondition` before each `RewriteRule`. A rule with no condition matches every command of every type, which can produce unexpected rewrites on commands like `PASS`, `QUIT`, or `NOOP`.
+</Tip>
+
+<Warning>
+`mod_rewrite` can only redirect a request to a different path on the **same** server. FTP does not support protocol-level redirection to another host. A `RewriteRule` substituting an `ftp://` URL does not redirect the client — it modifies the argument string, which the server then tries to open as a local path.
+</Warning>

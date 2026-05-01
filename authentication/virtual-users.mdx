@@ -1,0 +1,184 @@
+---
+title: "Virtual users: FTP-only accounts"
+description: "Create FTP-only virtual users stored in flat files or databases, not in /etc/passwd, using mod_auth_file, ftpasswd, and AuthUserFile."
+keywords: ["virtual users", "AuthUserFile", "AuthGroupFile", "ftpasswd", "mod_auth_file", "FTP accounts", "RequireValidShell"]
+---
+
+A virtual user is an FTP account that exists only in ProFTPD's authentication backend — a flat file, SQL table, or LDAP directory — with no corresponding entry in the system's `/etc/passwd`. This is the recommended way to create FTP-specific accounts on a server where you do not want those users to have shell access or appear as system users.
+
+## What makes a user virtual
+
+ProFTPD's authentication API treats all users identically. The daemon does not distinguish between a system user from `/etc/passwd` and a virtual user from an `AuthUserFile`. What makes a user "virtual" is simply that their account is defined outside `/etc/passwd`.
+
+Every user — virtual or not — must supply five pieces of information to ProFTPD: a username, a UID, a GID, a home directory, and a shell. For virtual users, these values come from your chosen auth backend. The shell is never actually executed; it exists only for `RequireValidShell` checks.
+
+<Note>
+Because Unix file ownership is tracked by UID, not by username, virtual users must be assigned UIDs that match the ownership of their home directories. `ls` and `chown` use `/etc/passwd` for name lookups, so files owned by virtual UIDs will show raw numbers — use `ls -n` when troubleshooting ownership.
+</Note>
+
+## Using mod_auth_file
+
+`mod_auth_file` reads user and group information from flat files in the same format as `/etc/passwd` and `/etc/group`. It is compiled into ProFTPD by default.
+
+The user file format is:
+
+```text
+username:hashed_password:uid:gid:comment:homedir:shell
+```
+
+The group file format is:
+
+```text
+groupname:grouppassword:gid:member1,member2,memberN
+```
+
+Point ProFTPD at these files with `AuthUserFile` and `AuthGroupFile`:
+
+```apacheconf
+AuthUserFile /etc/proftpd/ftpd.passwd
+AuthGroupFile /etc/proftpd/ftpd.group
+```
+
+<Warning>
+`mod_auth_file` refuses to read files that are world-readable or world-writable, and will also reject files in world-writable directories. Keep the files owned by the ProFTPD daemon user with mode `600`.
+</Warning>
+
+## Creating users with ftpasswd
+
+`ftpasswd` is a Perl script included with the ProFTPD source under `contrib/`. It creates and manages `AuthUserFile` and `AuthGroupFile` entries.
+
+### Adding a user
+
+```bash
+ftpasswd --passwd \
+  --file=/etc/proftpd/ftpd.passwd \
+  --name=alice \
+  --uid=2001 \
+  --gid=2000 \
+  --home=/srv/ftp/alice \
+  --shell=/bin/false
+```
+
+You will be prompted to enter and confirm a password. The script appends a new entry to the file (or creates it if it does not exist).
+
+### Adding a group
+
+```bash
+ftpasswd --group \
+  --file=/etc/proftpd/ftpd.group \
+  --name=ftpusers \
+  --gid=2000 \
+  --member=alice
+```
+
+### Changing a password
+
+```bash
+ftpasswd --passwd \
+  --file=/etc/proftpd/ftpd.passwd \
+  --name=alice \
+  --change-password
+```
+
+### Deleting a user
+
+```bash
+ftpasswd --passwd \
+  --file=/etc/proftpd/ftpd.passwd \
+  --name=alice \
+  --delete-user
+```
+
+## Complete setup example
+
+<Steps>
+  <Step title="Create the user file">
+    Add your first virtual user:
+
+    ```bash
+    ftpasswd --passwd \
+      --file=/etc/proftpd/ftpd.passwd \
+      --name=alice \
+      --uid=2001 \
+      --gid=2000 \
+      --home=/srv/ftp/alice \
+      --shell=/bin/false
+    ```
+  </Step>
+  <Step title="Create the group file">
+    ```bash
+    ftpasswd --group \
+      --file=/etc/proftpd/ftpd.group \
+      --name=ftpusers \
+      --gid=2000 \
+      --member=alice
+    ```
+  </Step>
+  <Step title="Create the home directory">
+    Use the UID and GID, not the username, so that the kernel enforces the correct ownership:
+
+    ```bash
+    mkdir -p /srv/ftp/alice
+    chown 2001:2000 /srv/ftp/alice
+    chmod 755 /srv/ftp/alice
+    ```
+  </Step>
+  <Step title="Configure proftpd.conf">
+    ```apacheconf
+    # Point to the virtual user files
+    AuthUserFile /etc/proftpd/ftpd.passwd
+    AuthGroupFile /etc/proftpd/ftpd.group
+
+    # Virtual users have /bin/false as their shell
+    RequireValidShell off
+
+    # Jail each user to their own home directory
+    DefaultRoot ~
+
+    # Only use the AuthUserFile; ignore /etc/passwd
+    AuthOrder mod_auth_file.c
+    ```
+  </Step>
+</Steps>
+
+## UID and GID mapping
+
+Virtual user UIDs must match the ownership of their files. The Unix kernel enforces access control by UID, not by username. This has two practical consequences:
+
+1. **Create home directories using numeric IDs.** Use `chown 2001:2000 /srv/ftp/alice`, not `chown alice:ftpusers`, because the system `chown` looks up names in `/etc/passwd`, which does not contain virtual users.
+
+2. **`ls` shows raw IDs for virtual-user files.** Use `ls -n` to see numeric ownership when troubleshooting. Files will appear owned by numbers rather than names.
+
+In mass-hosting environments where many users share the same UID, isolate them with `DefaultRoot ~` so that their shared UID does not grant cross-user file access.
+
+## RequireValidShell off
+
+Virtual users defined with `ftpasswd` typically specify `/bin/false` or `/sbin/nologin` as their shell, since they should not have interactive shell access. Because these shells are not listed in `/etc/shells`, logins will fail unless you disable the shell check:
+
+```apacheconf
+RequireValidShell off
+```
+
+## Restricting to virtual users only
+
+By default, ProFTPD checks all auth modules, so a user defined in `/etc/passwd` can still log in even if you have an `AuthUserFile` configured. Use `AuthOrder` to restrict logins exclusively to your virtual user file:
+
+```apacheconf
+# Only virtual users in the AuthUserFile may log in
+AuthOrder mod_auth_file.c
+```
+
+## Username aliasing
+
+`UserAlias` maps an incoming login name to a different account in your user file without creating a separate entry:
+
+```apacheconf
+# Users who type "upload" are authenticated as "alice"
+UserAlias upload alice
+```
+
+This is useful when you want clients to use a memorable or generic login name that maps to a real account in the backend.
+
+## Using SQL instead of flat files
+
+For larger deployments, `mod_sql` scales better than flat files. See [SQL and LDAP authentication backends](/authentication/sql-ldap) for setup details. The same `RequireValidShell off` and `DefaultRoot ~` directives apply regardless of which backend stores the virtual users.

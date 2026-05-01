@@ -1,0 +1,335 @@
+---
+title: "mod_sql: SQL database authentication"
+description: "Configure ProFTPD to authenticate users against MySQL, PostgreSQL, or SQLite databases using mod_sql directives and pluggable backend modules."
+keywords: ["mod_sql", "SQL authentication", "MySQL", "PostgreSQL", "SQLite", "SQLConnectInfo", "SQLAuthTypes", "SQLUserInfo", "virtual users", "database auth"]
+---
+
+The `mod_sql` module authenticates ProFTPD users against a relational database instead of (or in addition to) system accounts. It consists of a front-end module (`mod_sql`) that handles the authentication and logging logic, and a back-end database module (`mod_sql_mysql`, `mod_sql_postgres`, or `mod_sql_sqlite`) that manages the actual database connection. This separation lets you switch databases without changing your ProFTPD configuration directives.
+
+<Note>
+`mod_sql` is not compiled by default. You must enable it at compile time alongside a backend module — see [Compile-time setup](#compile-time-setup).
+</Note>
+
+## Supported backends
+
+| Backend module | Database | Notes |
+|---|---|---|
+| `mod_sql_mysql` | MySQL / MariaDB | Default port 3306 |
+| `mod_sql_postgres` | PostgreSQL | Default port 5432 |
+| `mod_sql_sqlite` | SQLite 3 | File-based, no server needed |
+| `mod_sql_odbc` | Any ODBC source | Requires `unixODBC` |
+
+When only one backend is compiled in, ProFTPD selects it automatically. With multiple backends, use `SQLBackend` to choose explicitly.
+
+## Core directives
+
+### SQLBackend
+
+```apacheconf
+SQLBackend mysql
+```
+
+Selects which compiled backend to use. The name matches the backend: `mysql`, `postgres`, or `sqlite3`. Required only when you compile multiple backends together.
+
+### SQLConnectInfo
+
+```apacheconf
+SQLConnectInfo database[@hostname][:port] [username [password [policy]]]
+```
+
+Establishes the database connection. The connection string format is `database@host:port` for MySQL and PostgreSQL. For SQLite, use a file path.
+
+The optional `policy` controls when the connection is opened and closed:
+
+| Policy | Behavior |
+|---|---|
+| `PERSESSION` (default) | Connect on first use, disconnect at session end |
+| `PERCONNECTION` | Connect when the FTP client connects, disconnect when they disconnect |
+| *number* | Timed: close after *N* seconds of inactivity |
+
+```apacheconf
+# MySQL on remote host, persistent connection
+SQLConnectInfo ftpusers@db.example.com:3306 ftpadmin secretpassword
+
+# SQLite local file
+SQLConnectInfo /var/db/ftpusers.sqlite3
+
+# Timed connection: close after 30 seconds of inactivity
+SQLConnectInfo ftpusers@127.0.0.1 admin pass 30
+
+# With SSL/TLS to the database server
+SQLConnectInfo ftpusers@db.example.com admin pass PERSESSION ssl-ca:/etc/ssl/ca.pem
+```
+
+<Warning>
+If you use `DefaultRoot` (chroot), avoid Unix domain socket connections with a timed policy. After chroot, the socket path becomes unreachable. Use a TCP connection (`127.0.0.1` rather than `localhost`) or stick with `PERSESSION`.
+</Warning>
+
+### SQLAuthTypes
+
+```apacheconf
+SQLAuthTypes Crypt Plaintext
+```
+
+Specifies which password formats `mod_sql` recognizes, tried in order. At least one value is required.
+
+| Type | Description |
+|---|---|
+| `Plaintext` | Passwords stored as plain text |
+| `Crypt` | Unix `crypt(3)` hash (traditional DES or bcrypt) |
+| `Backend` | Database-native format, e.g. MySQL `PASSWORD()` |
+| `OpenSSL` | `{digest}base64hash` format (requires `--enable-openssl`) |
+| `Empty` | Empty string matches any password — use with extreme caution |
+
+Additional types (`MD5`, `SHA1`, `SHA256`, `SHA512`, `SSHA`, `Sodium`) are provided by the companion module `mod_sql_passwd`.
+
+```apacheconf
+# Try backend-native hash first, fall back to crypt
+SQLAuthTypes Backend Crypt
+```
+
+### SQLEngine
+
+```apacheconf
+SQLEngine on
+```
+
+Enables or disables the module. Accepts `on`, `off`, `auth` (authentication only, no SQL logging), or `log` (SQL logging only, no authentication). Default is `on`.
+
+## User and group tables
+
+### SQLUserInfo
+
+```apacheconf
+SQLUserInfo table user-col pass-col uid-col gid-col homedir-col shell-col
+```
+
+Maps the database table and columns that hold user records. The defaults match the schema shown in the [Example schema](#example-schema) section.
+
+```apacheconf
+# Use non-default column names
+SQLUserInfo ftpaccounts login passwd uid gid homepath loginshell
+
+# Use NULL to fall back to SQLDefaultHomedir or system shell check
+SQLUserInfo users username password uid gid NULL NULL
+```
+
+<Tip>
+Specifying `NULL` for the homedir column requires you to set `SQLDefaultHomedir` and `RequireValidShell off`, otherwise logins will fail.
+</Tip>
+
+### SQLGroupInfo
+
+```apacheconf
+SQLGroupInfo table group-col gid-col members-col
+```
+
+Configures the groups table. Defaults to `groups groupname gid members`. The `members` column holds a comma-separated list of usernames.
+
+```apacheconf
+SQLGroupInfo groups groupname gid members
+```
+
+## UID and GID safety
+
+### SQLMinUserUID / SQLMinUserGID
+
+```apacheconf
+SQLMinUserUID 999
+SQLMinUserGID 999
+```
+
+Any UID or GID retrieved from the database that falls below these thresholds is silently replaced with the configured default. This prevents database entries from granting root-equivalent access.
+
+Default for both is `999`.
+
+### SQLDefaultUID / SQLDefaultGID
+
+```apacheconf
+SQLDefaultUID 65533
+SQLDefaultGID 65533
+```
+
+The UID and GID used when a database value is absent or below the minimum. Both default to `65533`.
+
+### SQLDefaultHomedir
+
+```apacheconf
+SQLDefaultHomedir /home/ftp
+```
+
+A fallback home directory for every SQL-authenticated user. Used when the database column for homedir is `NULL` or not configured.
+
+## Home directory creation
+
+### SQLHomedirOnDemand
+
+```apacheconf
+SQLHomedirOnDemand on
+```
+
+When enabled, ProFTPD creates the home directory on the filesystem at login time if it does not already exist. This is a convenience alternative to setting up `CreateHome` manually.
+
+## Logging to the database
+
+### SQLNamedQuery
+
+```apacheconf
+SQLNamedQuery name SELECT|INSERT|UPDATE|FREEFORM sql-body [table]
+```
+
+Defines a reusable SQL statement. `SELECT` queries are used with `SQLShowInfo`; `INSERT`, `UPDATE`, and `FREEFORM` queries are used with `SQLLog`.
+
+```apacheconf
+# Count logins
+SQLNamedQuery get-count SELECT "count FROM users WHERE userid='%u'"
+SQLNamedQuery inc-count UPDATE "count=count+1 WHERE userid='%u'" users
+
+# Free-form insert with explicit column names (safer with MySQL)
+SQLNamedQuery log-access FREEFORM \
+  "INSERT INTO access_log (user, ts) VALUES ('%u', now())"
+```
+
+### SQLLog
+
+```apacheconf
+SQLLog command-set query-name [IGNORE_ERRORS]
+```
+
+Executes a named `INSERT`, `UPDATE`, or `FREEFORM` query when a given FTP command completes successfully. Use `ERR_` prefix to log on failure instead. The special command `*` matches all commands.
+
+```apacheconf
+# Update login counter on PASS (login)
+SQLLog PASS inc-count
+
+# Log every file transfer
+SQLLog RETR,STOR log-access
+
+# Log login failures without aborting the session on query error
+SQLLog ERR_PASS log-failed IGNORE_ERRORS
+```
+
+## Authenticate directive
+
+### SQLAuthenticate
+
+```apacheconf
+SQLAuthenticate users groups usersetfast groupsetfast
+```
+
+Controls which lookups `mod_sql` performs. The `fast` suffix fetches all records in a single query instead of one per user/group — useful for large sites. Omitting `userset` skips the expensive `getpwent()` enumeration entirely.
+
+## Example schema
+
+```sql
+CREATE TABLE users (
+  userid    VARCHAR(32)  NOT NULL PRIMARY KEY,
+  passwd    VARCHAR(128) NOT NULL,
+  uid       SMALLINT     UNSIGNED NOT NULL,
+  gid       SMALLINT     UNSIGNED NOT NULL,
+  homedir   VARCHAR(255) NOT NULL,
+  shell     VARCHAR(64)  NOT NULL DEFAULT '/bin/false'
+);
+
+CREATE TABLE groups (
+  groupname VARCHAR(32)  NOT NULL,
+  gid       SMALLINT     UNSIGNED NOT NULL,
+  members   TEXT         NOT NULL,
+  PRIMARY KEY (groupname, gid)
+);
+```
+
+Insert a test user (password: `secret` as a `crypt` hash):
+
+```sql
+INSERT INTO users (userid, passwd, uid, gid, homedir, shell)
+VALUES ('alice', '$6$rounds=...', 1001, 1001, '/home/alice', '/bin/false');
+
+INSERT INTO groups (groupname, gid, members)
+VALUES ('ftpusers', 1001, 'alice');
+```
+
+## Example configuration
+
+```apacheconf
+<Global>
+  # Select the MySQL backend explicitly
+  SQLBackend mysql
+
+  # Connect to database 'ftpdb' on a remote host
+  SQLConnectInfo ftpdb@db.example.com ftpadmin s3cret PERSESSION
+
+  # Accept bcrypt/crypt hashes stored in the database
+  SQLAuthTypes Crypt
+
+  # User table: non-default column names
+  SQLUserInfo users username passwd uid gid homedir shell
+
+  # Group table: default names
+  SQLGroupInfo groups groupname gid members
+
+  # Map UIDs/GIDs below 1000 to the safe default
+  SQLMinUserUID 1000
+  SQLMinUserGID 1000
+  SQLDefaultUID 65533
+  SQLDefaultGID 65533
+
+  # Enable auth and group lookups; fast enumeration for both
+  SQLAuthenticate users groups usersetfast groupsetfast
+
+  # Log every successful login
+  SQLNamedQuery record-login UPDATE "last_login=now() WHERE username='%u'" users
+  SQLLog PASS record-login IGNORE_ERRORS
+</Global>
+```
+
+## Compile-time setup
+
+<Steps>
+  <Step title="Configure with the desired backend">
+    ```bash
+    # MySQL
+    ./configure --with-modules=mod_sql:mod_sql_mysql
+
+    # PostgreSQL
+    ./configure --with-modules=mod_sql:mod_sql_postgres
+
+    # SQLite
+    ./configure --with-modules=mod_sql:mod_sql_sqlite
+
+    # Multiple backends at once
+    ./configure --with-modules=mod_sql:mod_sql_mysql:mod_sql_postgres
+    ```
+  </Step>
+  <Step title="Build and install">
+    ```bash
+    make
+    make install
+    ```
+  </Step>
+  <Step title="Verify the module loaded">
+    ```bash
+    proftpd --version
+    # Output should include mod_sql and your backend
+    ```
+  </Step>
+</Steps>
+
+<Note>
+When multiple backends are compiled in, the first one listed in `--with-modules` becomes the default. Override this per virtual host using `SQLBackend`.
+</Note>
+
+## Debugging
+
+Enable trace logging for SQL activity:
+
+```apacheconf
+TraceLog /var/log/proftpd/trace.log
+Trace sql:10
+```
+
+Use `SQLLogFile` to capture `mod_sql`-specific messages to a separate file:
+
+```apacheconf
+SQLLogFile /var/log/proftpd/sql.log
+```

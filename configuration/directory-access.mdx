@@ -1,0 +1,220 @@
+---
+title: "Directory and file access configuration"
+description: "Configure per-directory settings with Directory sections, chroot users with DefaultRoot, and enable per-directory .ftpaccess overrides in ProFTPD."
+keywords: ["Directory", "DefaultRoot", "chroot", "ftpaccess", "AllowOverwrite", "HideFiles", "HideNoAccess", "PathAllowFilter", "PathDenyFilter", "AllowDotFiles"]
+---
+
+ProFTPD gives you fine-grained control over how the server behaves in each part of the filesystem. You can apply different settings to different directories using `<Directory>` sections, restrict users to their home directories with `DefaultRoot`, and allow per-directory configuration files with `.ftpaccess`.
+
+## The `<Directory>` context
+
+A `<Directory>` section applies its directives to the specified path and all of its contents recursively:
+
+```apacheconf
+<Directory /var/ftp>
+  Umask 022
+  AllowOverwrite on
+</Directory>
+```
+
+That `Umask` value will also apply to `/var/ftp/pub/`, `/var/ftp/uploads/`, and any other subdirectory.
+
+### Path rules
+
+<Steps>
+  <Step title="Always use absolute paths">
+    Use the full filesystem path regardless of any `chroot` in effect — ProFTPD resolves paths before applying chroots. The two exceptions are paths starting with `~` and paths inside `<Anonymous>` sections (which may be relative to the anonymous root).
+  </Step>
+  <Step title="Understand the /* suffix">
+    `<Directory /path/to/dir>` applies to the directory itself and its contents. `<Directory /path/to/dir/*>` applies only to the *contents*, not to the directory itself. This distinction matters when limiting commands like `STOR`:
+
+    ```apacheconf
+    # Applies to upload/ directory and everything inside it
+    <Directory /var/ftp/upload>
+      <Limit STOR>
+        AllowAll
+      </Limit>
+    </Directory>
+
+    # Applies only to the contents of upload/, not to upload/ itself
+    <Directory /var/ftp/upload/*>
+      <Limit STOR>
+        AllowAll
+      </Limit>
+    </Directory>
+    ```
+  </Step>
+  <Step title="Do not nest Directory sections">
+    ProFTPD does not allow nested `<Directory>` blocks. Placing one inside another causes a configuration error. ProFTPD determines parent-child relationships from the paths automatically.
+  </Step>
+</Steps>
+
+### Quoting paths with spaces
+
+If the directory name contains spaces, quote the entire path:
+
+```apacheconf
+<Directory "/var/ftp/My Uploads">
+  AllowOverwrite on
+</Directory>
+```
+
+## Chrooting users with DefaultRoot
+
+`DefaultRoot` restricts authenticated users to a subtree of the filesystem using `chroot()`. The most common use is locking each user to their own home directory:
+
+```apacheconf
+DefaultRoot ~
+```
+
+The tilde (`~`) expands to the authenticated user's home directory. You can also specify an explicit path, or use group expressions to apply the chroot selectively:
+
+```apacheconf
+# Chroot all users except those in the "staff" group
+DefaultRoot ~ !staff
+
+# Chroot only users in the "ftponly" group
+DefaultRoot /var/ftp ftponly
+```
+
+<Note>
+`<Anonymous>` sections are always automatically chrooted. `DefaultRoot` is for non-anonymous (regular) logins.
+</Note>
+
+## Controlling file overwrites
+
+`AllowOverwrite` permits or prevents clients from overwriting existing files:
+
+```apacheconf
+# Allow overwriting globally
+AllowOverwrite on
+
+# Prevent overwrites in a specific directory
+<Directory /var/ftp/archive>
+  AllowOverwrite off
+</Directory>
+```
+
+## Hiding files and directories
+
+### HideFiles
+
+`HideFiles` accepts a regular expression. Files whose names match are excluded from directory listings:
+
+```apacheconf
+<Directory /var/ftp>
+  # Hide files starting with a dot
+  HideFiles ^\.
+</Directory>
+```
+
+### HideNoAccess
+
+When `HideNoAccess` is enabled, files and directories that the client has no access to are hidden from listings rather than shown with a permission error:
+
+```apacheconf
+<Directory /var/ftp>
+  HideNoAccess on
+</Directory>
+```
+
+### AllowDotFiles
+
+By default, files beginning with `.` are hidden from directory listings. Set `AllowDotFiles` to make them visible:
+
+```apacheconf
+<Directory /var/ftp/home>
+  AllowDotFiles on
+</Directory>
+```
+
+## Filtering filenames
+
+`PathAllowFilter` and `PathDenyFilter` use regular expressions to permit or reject file operations based on the filename.
+
+```apacheconf
+# Only allow uploads of .txt and .csv files
+<Directory /var/ftp/uploads>
+  PathAllowFilter \.(txt|csv)$
+</Directory>
+
+# Reject uploads of executables
+<Directory /var/ftp/incoming>
+  PathDenyFilter \.(exe|sh|bat|cmd)$
+</Directory>
+```
+
+<Warning>
+`PathDenyFilter` blocks matching filenames for all write operations (upload, rename, delete). Use it carefully so you don't prevent legitimate operations.
+</Warning>
+
+## Per-directory .ftpaccess files
+
+`.ftpaccess` files work like Apache's `.htaccess` files: when ProFTPD performs any operation in a directory, it checks for a `.ftpaccess` file there and treats its contents as if they had been written into a `<Directory>` section in `proftpd.conf`.
+
+For example, a `/home/alice/.ftpaccess` containing:
+
+```apacheconf
+DirFakeUser  on ~
+DirFakeGroup on ~
+Umask        0077
+```
+
+is equivalent to adding this to `proftpd.conf`:
+
+```apacheconf
+<Directory /home/alice>
+  DirFakeUser  on ~
+  DirFakeGroup on ~
+  Umask        0077
+</Directory>
+```
+
+### Controlling .ftpaccess with AllowOverride
+
+The `AllowOverride` directive controls whether `.ftpaccess` files are honored at all:
+
+```apacheconf
+# Disable .ftpaccess processing everywhere
+AllowOverride off
+
+# Re-enable it for a specific directory tree
+<Directory /home>
+  AllowOverride on
+</Directory>
+```
+
+<Tip>
+Only directives marked as valid in the `.ftpaccess` context can be used in `.ftpaccess` files. Placing a directive that is not allowed in that context in a `.ftpaccess` file has no effect.
+</Tip>
+
+## Putting it together
+
+A typical configuration combining `DefaultRoot`, `<Directory>`, and file filters:
+
+```apacheconf
+# Chroot all authenticated users to their home directories
+DefaultRoot ~
+
+# Apply common settings to all home directories
+<Directory ~>
+  AllowOverwrite  on
+  HideNoAccess    on
+
+  # Prevent uploads of executable files
+  PathDenyFilter  \.(exe|bat|sh|cmd)$
+
+  # No SITE CHMOD allowed in home directories
+  <Limit SITE_CHMOD>
+    DenyAll
+  </Limit>
+</Directory>
+
+# Read-only public download area
+<Directory /var/ftp/pub>
+  AllowOverwrite  off
+  <Limit STOR DELE MKD RMD RNFR RNTO>
+    DenyAll
+  </Limit>
+</Directory>
+```

@@ -1,81 +1,188 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Get started with ProFTPD and your first FTP server"
+description: "Get a working FTP server running quickly by writing a minimal proftpd.conf, starting the daemon, and verifying connections from the command line."
+keywords: ["proftpd quickstart", "proftpd.conf", "start ftp server", "ftp server setup"]
 ---
 
-## Get started in three steps
+This guide takes you from a fresh ProFTPD installation to a running FTP server. You will write a minimal configuration file, start the daemon, verify it accepts connections, and optionally enable anonymous FTP access. Complete the [installation](/installation) step before continuing.
 
-Get your documentation site running locally and make your first customization.
+<Warning>
+  ProFTPD must be started as `root` to bind to port 21. The server drops privileges to the `User` and `Group` specified in `proftpd.conf` after binding to the port. Never set `User root` or `Group root` in the configuration.
+</Warning>
 
-### Step 1: Set up your local environment
+## Minimal configuration
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+Before starting the server, create `/etc/proftpd.conf` (or the path you specified with `--sysconfdir` during the build). The following configuration is derived from the official `basic.conf` sample and is sufficient for a working single-server setup:
 
-### Step 2: Deploy your changes
+```text
+# /etc/proftpd.conf — minimal working configuration
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+ServerName        "My FTP Server"
+ServerType        standalone
+DefaultServer     on
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+# Standard FTP port
+Port              21
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+# IPv6 is disabled by default
+UseIPv6           off
 
-### Step 3: Go live
+# New files and directories are not group- or world-writable
+Umask             022
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+# Maximum number of simultaneous connections (standalone mode only)
+MaxInstances      30
+
+# Drop privileges to this user and group after startup
+User              nobody
+Group             nogroup
+
+# Allow existing files to be overwritten
+AllowOverwrite    on
+
+# Deny SITE CHMOD to all clients
+<Limit SITE_CHMOD>
+  DenyAll
+</Limit>
+```
+
+<Tip>
+  Uncomment `DefaultRoot ~` to chroot every authenticated user into their home directory. This prevents users from browsing the rest of the filesystem and is strongly recommended for any server accessible over a network.
+</Tip>
+
+## Start and manage the server
+
+<Steps>
+  <Step title="Check the configuration syntax">
+    Validate your configuration file before starting the daemon:
+
+    ```bash
+    proftpd -t -c /etc/proftpd.conf
+    ```
+
+    A clean file prints `Syntax check complete` with no errors.
+  </Step>
+
+  <Step title="Start the server">
+    Start ProFTPD directly, pointing it at your configuration file:
+
+    ```bash
+    sudo proftpd -c /etc/proftpd.conf
+    ```
+
+    Or, if your system uses a service manager:
+
+    <CodeGroup>
+
+    ```bash systemd
+    sudo systemctl start proftpd
+    sudo systemctl enable proftpd   # start at boot
+    ```
+
+    ```bash SysV / init.d
+    sudo service proftpd start
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Verify the server is listening">
+    Confirm ProFTPD is bound to port 21:
+
+    ```bash
+    ss -tlnp | grep :21
+    # or
+    netstat -tlnp | grep :21
+    ```
+
+    You should see a line showing `proftpd` listening on port 21.
+  </Step>
+
+  <Step title="Test a connection">
+    Connect using the standard `ftp` client and log in with a local Unix account:
+
+    ```bash
+    ftp localhost
+    ```
+
+    At the prompts, enter a valid username and password from `/etc/passwd`. A successful session looks like:
+
+    ```text
+    Connected to localhost.
+    220 ProFTPD 1.3.x Server (My FTP Server) [127.0.0.1]
+    Name (localhost:user): alice
+    331 Password required for alice
+    Password:
+    230 User alice logged in.
+    Remote system type is UNIX.
+    Using binary mode to transfer files.
+    ftp>
+    ```
+  </Step>
+</Steps>
+
+## Anonymous FTP access
+
+To allow unauthenticated access, add an `<Anonymous>` block to your `proftpd.conf`. This requires a system user named `ftp` with a home directory (typically `/home/ftp` or `/var/ftp`) that ProFTPD can chroot into:
+
+```text
+<Anonymous ~ftp>
+  User              ftp
+  Group             ftp
+
+  # Accept "anonymous" as an alias for the ftp user
+  UserAlias         anonymous ftp
+
+  # Limit concurrent anonymous sessions
+  MaxClients        10
+
+  # Show a welcome message on login
+  DisplayLogin      welcome.msg
+
+  # Show a .message file when entering a directory
+  DisplayChdir      .message
+
+  # Deny all write operations in the anonymous chroot
+  <Limit WRITE>
+    DenyAll
+  </Limit>
+</Anonymous>
+```
+
+After adding this block, reload the configuration:
+
+```bash
+sudo kill -HUP $(cat /var/run/proftpd.pid)
+```
+
+Then test anonymous access:
+
+```bash
+ftp localhost
+# Name: anonymous
+# Password: [any email address or empty]
+```
+
+## Common first-run issues
+
+**`inet_create_connection() failed: Operation not permitted`**
+ProFTPD was not started as root. Port 21 is a privileged port and requires root to bind.
+
+**`bind: unable to bind to port` or `Address already in use`**
+Another process — likely `inetd`, `xinetd`, or an existing FTP daemon — is already using port 21. Stop the conflicting service or disable its FTP entry in `/etc/inetd.conf`.
+
+**`Fatal: Socket operation on non-socket`**
+The `ServerType` in `proftpd.conf` is set to `inetd` but you are starting ProFTPD directly. Change it to `standalone`.
+
+**Users cannot log in**
+Verify the `User` and `Group` directives name accounts that exist on your system. Many systems use `nobody`/`nogroup`; others use `nobody`/`nobody`. Check with `getent group nogroup`.
+
+**Shadow password errors (signal 11 on login)**
+Rebuild ProFTPD with `--enable-autoshadow` to add shadow password support, then reinstall.
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
-<CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
-</CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>
+- [Configure virtual hosts](/configuration/virtual-hosts) to serve multiple FTP sites from one server
+- [Enable FTPS](/security/tls-ftps) with `mod_tls` to encrypt connections
+- [Set up SFTP/SCP](/security/sftp-scp) with `mod_sftp` as an alternative to plain FTP
+- [Configure SQL or LDAP authentication](/authentication/sql-ldap) for virtual users

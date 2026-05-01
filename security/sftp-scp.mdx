@@ -1,0 +1,271 @@
+---
+title: "SFTP and SCP server setup with mod_sftp"
+description: "Configure ProFTPD's mod_sftp module to run an SSH2-based SFTP and SCP server alongside FTP, with public key auth and per-client settings."
+keywords: ["sftp", "scp", "mod_sftp", "ssh2", "proftpd sftp", "sftp server", "public key authentication"]
+---
+
+`mod_sftp` adds SSH2 SFTP and SCP protocol support to ProFTPD. This is an entirely different protocol from FTP or FTPS — SFTP runs over SSH2 and has no relation to the FTP protocol. Using `mod_sftp`, a single ProFTPD installation can serve both traditional FTP clients and SFTP/SCP clients, applying the same authentication, chroot, and access control configuration to both.
+
+<Warning>
+`mod_sftp` is not a wrapper around OpenSSH `sshd`. It is a native SSH2 implementation built into ProFTPD. Users connecting via `mod_sftp` do not get a shell — they get only the file transfer capabilities that ProFTPD exposes.
+</Warning>
+
+## Building mod_sftp
+
+`mod_sftp` requires OpenSSL (for cryptography) and must be explicitly included at compile time:
+
+<Tabs>
+  <Tab title="Static compile">
+    ```bash
+    ./configure --with-modules=mod_sftp
+    make
+    make install
+    ```
+  </Tab>
+  <Tab title="With FTP and SFTP together">
+    Build both `mod_tls` (for FTPS) and `mod_sftp` in a single binary:
+
+    ```bash
+    ./configure --with-modules=mod_tls:mod_sftp
+    make
+    make install
+    ```
+  </Tab>
+  <Tab title="DSO (shared module)">
+    ```bash
+    ./configure --enable-dso --with-shared=mod_sftp
+    make
+    make install
+    ```
+
+    Then load the module in `proftpd.conf`:
+
+    ```apacheconf
+    <IfModule mod_dso.c>
+      LoadModule mod_sftp.c
+    </IfModule>
+    ```
+  </Tab>
+</Tabs>
+
+## Port configuration
+
+`mod_sftp` listens on a separate port from the FTP service. Port 22 is typically occupied by the system's `sshd`, so ProFTPD's SFTP service is commonly placed on port 2222 (or any other available port above 1023):
+
+```apacheconf
+# Standard FTP on port 21
+Port 21
+
+# SFTP on a separate VirtualHost
+<VirtualHost 0.0.0.0>
+  Port 2222
+  # ... SFTP configuration here
+</VirtualHost>
+```
+
+## Using a VirtualHost to separate SFTP from FTP
+
+The recommended pattern is to place all SFTP directives inside a `<VirtualHost>` block, keeping the FTP and SFTP configurations cleanly separated:
+
+```apacheconf
+# FTP server on port 21 (default server config)
+ServerName "FTP Server"
+Port 21
+
+# SFTP server on port 2222
+<VirtualHost 0.0.0.0>
+  ServerName "SFTP Server"
+  Port 2222
+
+  <IfModule mod_sftp.c>
+    SFTPEngine on
+    SFTPLog /var/log/proftpd/sftp.log
+
+    SFTPHostKey /etc/ssh/ssh_host_rsa_key
+    SFTPHostKey /etc/ssh/ssh_host_ecdsa_key
+
+    SFTPAuthMethods password publickey
+    SFTPAuthorizedUserKeys file:~/.sftp/authorized_keys
+  </IfModule>
+</VirtualHost>
+```
+
+## Key directives
+
+### SFTPEngine
+
+Enables the SFTP subsystem. Must be `on` for any SFTP functionality.
+
+```apacheconf
+SFTPEngine on
+```
+
+### SFTPLog
+
+Path to a dedicated log file for SFTP events, key exchanges, and authentication details.
+
+```apacheconf
+SFTPLog /var/log/proftpd/sftp.log
+```
+
+### SFTPHostKey
+
+Path to the server's SSH host key file. You can specify multiple `SFTPHostKey` lines to support both RSA and ECDSA clients. These are the same host key files used by `sshd`.
+
+```apacheconf
+SFTPHostKey /etc/ssh/ssh_host_rsa_key
+SFTPHostKey /etc/ssh/ssh_host_ecdsa_key
+```
+
+If your system does not already have host keys, generate them:
+
+```bash
+ssh-keygen -t rsa -b 4096 -f /etc/ssh/ssh_host_rsa_key -N ""
+ssh-keygen -t ecdsa -b 256 -f /etc/ssh/ssh_host_ecdsa_key -N ""
+```
+
+### SFTPAuthMethods
+
+Controls which SSH authentication methods are permitted. Accepts `password`, `publickey`, and `keyboard-interactive`.
+
+```apacheconf
+# Allow either password or public key authentication
+SFTPAuthMethods password publickey
+```
+
+### SFTPAuthorizedUserKeys
+
+Specifies where `mod_sftp` looks for each user's authorized public keys. The `file:` prefix indicates that keys are stored in a file relative to the user's home directory.
+
+```apacheconf
+# Each user's authorized_keys file at ~/.sftp/authorized_keys
+SFTPAuthorizedUserKeys file:~/.sftp/authorized_keys
+```
+
+### SFTPMaxChannels
+
+Limits the number of SSH channels (and therefore concurrent file transfers) allowed per connection. Defaults to unlimited.
+
+```apacheconf
+SFTPMaxChannels 10
+```
+
+## Setting up public key authentication
+
+<Steps>
+  <Step title="Create the authorized_keys directory">
+    For each user who will authenticate with a public key, create the directory that `SFTPAuthorizedUserKeys` points to:
+
+    ```bash
+    mkdir -p /home/alice/.sftp
+    chmod 700 /home/alice/.sftp
+    ```
+  </Step>
+  <Step title="Add the user's public key">
+    Copy the user's SSH public key into the authorized keys file. The format is the same as OpenSSH's `~/.ssh/authorized_keys`:
+
+    ```bash
+    cat alice_id_rsa.pub >> /home/alice/.sftp/authorized_keys
+    chmod 600 /home/alice/.sftp/authorized_keys
+    chown alice:alice /home/alice/.sftp/authorized_keys
+    ```
+  </Step>
+  <Step title="Restrict to public key only (optional)">
+    To disable password authentication and require a key for all SFTP logins:
+
+    ```apacheconf
+    SFTPAuthMethods publickey
+    ```
+  </Step>
+</Steps>
+
+## SFTPClientMatch for client-specific settings
+
+`SFTPClientMatch` applies configuration overrides to specific SFTP clients based on their client version string. This is useful for working around bugs or differences in behavior between clients.
+
+```apacheconf
+# Apply settings only to WinSCP clients
+<SFTPClientMatch "WinSCP*">
+  SFTPOptions IgnoreSFTPUploadPerms
+</SFTPClientMatch>
+```
+
+## SFTPKeyFingerprints
+
+Introduced in ProFTPD 1.3.10, `SFTPKeyFingerprints` controls the hash algorithm used when displaying SSH key fingerprints in log output. Useful for matching fingerprints shown by client tools.
+
+```apacheconf
+# Use SHA-256 fingerprints (the default for modern OpenSSH clients)
+SFTPKeyFingerprints sha256
+```
+
+## Authentication integration modules
+
+`mod_sftp` integrates with the same authentication backends as the rest of ProFTPD:
+
+| Module | Purpose |
+|--------|---------|
+| `mod_sftp_sql` | Store authorized public keys in a SQL database instead of flat files |
+| `mod_sftp_pam` | Use PAM for keyboard-interactive authentication |
+
+Example of SQL-backed public key storage using `mod_sftp_sql`:
+
+```apacheconf
+<IfModule mod_sftp_sql.c>
+  SFTPAuthorizedUserKeys sql:/GetPublicKey
+</IfModule>
+```
+
+## Differences from OpenSSH sshd
+
+| Feature | OpenSSH sshd | ProFTPD mod_sftp |
+|---------|-------------|-----------------|
+| Shell access | Yes (by default) | No — file transfer only |
+| Port forwarding | Yes | No |
+| Configuration | `sshd_config` | `proftpd.conf` directives |
+| Auth backends | PAM, authorized_keys | PAM, SQL, LDAP, flat files (same as FTP) |
+| Chroot support | Via `ChrootDirectory` | Via `DefaultRoot` (same as FTP) |
+| SCP support | Yes | Yes |
+
+<Note>
+Because `mod_sftp` users never get a shell, you do not need to set their shell to `/sbin/nologin` or `/bin/false` to prevent shell logins. ProFTPD handles access control through its own directives.
+</Note>
+
+## Full example configuration
+
+```apacheconf
+<IfModule mod_dso.c>
+  LoadModule mod_sftp.c
+</IfModule>
+
+# Regular FTP on port 21
+ServerName "ProFTPD Server"
+Port 21
+
+# SFTP on port 2222 via VirtualHost
+<VirtualHost 0.0.0.0>
+  ServerName "ProFTPD SFTP Server"
+  Port 2222
+
+  <IfModule mod_sftp.c>
+    SFTPEngine on
+    SFTPLog /var/log/proftpd/sftp.log
+
+    # Host keys — reuse the system SSH host keys
+    SFTPHostKey /etc/ssh/ssh_host_rsa_key
+    SFTPHostKey /etc/ssh/ssh_host_ecdsa_key
+
+    # Allow password or public key authentication
+    SFTPAuthMethods password publickey
+
+    # Look for each user's authorized keys in ~/.sftp/authorized_keys
+    SFTPAuthorizedUserKeys file:~/.sftp/authorized_keys
+
+    # Limit SSH channels per connection
+    SFTPMaxChannels 10
+  </IfModule>
+
+  # Chroot all users to their home directories
+  DefaultRoot ~
+</VirtualHost>
+```

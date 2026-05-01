@@ -1,0 +1,240 @@
+---
+title: "SQL and LDAP authentication backends"
+description: "Configure ProFTPD to authenticate FTP users against a MySQL, PostgreSQL, or SQLite database, or an LDAP directory using mod_sql and mod_ldap."
+keywords: ["mod_sql", "mod_ldap", "SQLConnectInfo", "SQLAuthTypes", "SQLUserInfo", "LDAPServer", "MySQL", "PostgreSQL", "Active Directory"]
+---
+
+For sites with large numbers of users or centralized identity infrastructure, ProFTPD supports authentication against SQL databases and LDAP directories. `mod_sql` provides a generic interface to MySQL, PostgreSQL, and SQLite, while `mod_ldap` connects to any LDAP server including Active Directory. Both modules can store complete user account information — UID, GID, home directory, and shell — so they work as standalone backends without `/etc/passwd`.
+
+## mod_sql: SQL database authentication
+
+### Building with mod_sql
+
+`mod_sql` is not compiled by default. Specify the module and a database backend during the configure step:
+
+```bash
+# MySQL
+./configure --with-modules=mod_sql:mod_sql_mysql
+
+# PostgreSQL
+./configure --with-modules=mod_sql:mod_sql_postgres
+
+# SQLite
+./configure --with-modules=mod_sql:mod_sql_sqlite
+```
+
+If your database headers and libraries are in non-standard paths, add `--with-includes` and `--with-libraries`:
+
+```bash
+./configure \
+  --with-modules=mod_sql:mod_sql_mysql \
+  --with-includes=/usr/local/mysql/include/mysql \
+  --with-libraries=/usr/local/mysql/lib/mysql
+```
+
+### Database schema
+
+At minimum, `mod_sql` needs a users table with `userid` and `passwd` columns. A full schema that also provides UID, GID, home directory, and shell:
+
+```sql
+CREATE TABLE users (
+  userid   VARCHAR(30) NOT NULL UNIQUE,
+  passwd   VARCHAR(80) NOT NULL,
+  uid      INTEGER UNIQUE,
+  gid      INTEGER,
+  homedir  VARCHAR(255),
+  shell    VARCHAR(255)
+);
+
+CREATE INDEX users_userid_idx ON users (userid);
+
+CREATE TABLE groups (
+  groupname  VARCHAR(30) NOT NULL,
+  gid        INTEGER NOT NULL,
+  members    VARCHAR(255)
+);
+
+CREATE INDEX groups_gid_idx ON groups (gid);
+```
+
+<Note>
+Multiple members in the `members` column are comma-separated with no spaces. You can also have multiple rows per group, each with a single member.
+</Note>
+
+### Connecting to the database
+
+`SQLConnectInfo` sets the connection string. The format depends on the backend:
+
+```apacheconf
+<IfModule mod_sql.c>
+  # MySQL: database@host:port username password
+  SQLConnectInfo ftpdb@localhost:3306 ftpuser secretpass
+
+  # PostgreSQL: database@host username password
+  # SQLConnectInfo ftpdb@localhost ftpuser secretpass
+</IfModule>
+```
+
+### Authentication types
+
+`SQLAuthTypes` defines which password hashing schemes `mod_sql` will accept. List the algorithms in preference order:
+
+```apacheconf
+<IfModule mod_sql.c>
+  SQLAuthTypes Crypt MD5 SHA256
+</IfModule>
+```
+
+Available types:
+
+| Type | Description |
+|------|-------------|
+| `Plaintext` | Unencrypted passwords (not recommended for production) |
+| `Crypt` | Unix `crypt(3)` — same scheme as `/etc/shadow` |
+| `MD5` | MD5-hashed passwords |
+| `SHA1` | SHA-1 hashed passwords |
+| `SHA256` | SHA-256 hashed passwords |
+| `SSHA` | Salted SHA-1 (common in LDAP migrations) |
+| `Sodium` | libsodium-based hashing (requires build-time libsodium support) |
+
+### Custom table and column names
+
+If your schema uses different table or column names, use `SQLUserInfo` and `SQLGroupInfo`:
+
+```apacheconf
+<IfModule mod_sql.c>
+  # SQLUserInfo table username passwd uid gid homedir shell
+  SQLUserInfo ftp_accounts login password user_id group_id home_path login_shell
+
+  # SQLGroupInfo table groupname gid members
+  SQLGroupInfo ftp_groups name gid member_list
+</IfModule>
+```
+
+### Logging to SQL
+
+`SQLLog` records FTP events to the database. Use `SQLNamedQuery` to define the SQL statement and `SQLLog` to bind it to an FTP command:
+
+```apacheconf
+<IfModule mod_sql.c>
+  SQLConnectInfo ftpdb@localhost ftpuser secretpass
+  SQLAuthTypes Crypt MD5
+  SQLUserInfo users userid passwd uid gid homedir shell
+  SQLGroupInfo groups groupname gid members
+
+  # Log successful logins
+  SQLNamedQuery log_login FREEFORM \
+    "INSERT INTO login_log (username, login_time) VALUES ('%u', NOW())"
+  SQLLog PASS log_login IGNORE_ERRORS
+</IfModule>
+```
+
+### Full example configuration
+
+```apacheconf
+<IfModule mod_sql.c>
+  AuthOrder mod_sql.c
+
+  SQLConnectInfo ftpdb@localhost:3306 ftpuser secretpass
+  SQLAuthTypes Crypt MD5 SHA256
+  SQLUserInfo users userid passwd uid gid homedir shell
+  SQLGroupInfo groups groupname gid members
+
+  # Virtual users have no real shell entry
+  RequireValidShell off
+</IfModule>
+```
+
+<Tip>
+Add `SQLLogFile /var/log/proftpd/sql.log` when troubleshooting UID/GID mapping issues. The log shows exactly which IDs `mod_sql` assigns to each user lookup.
+</Tip>
+
+---
+
+## mod_ldap: LDAP and Active Directory authentication
+
+`mod_ldap` is a contrib module included in the ProFTPD source under `contrib/`. Build it with:
+
+```bash
+./configure --with-modules=mod_ldap
+```
+
+### Basic LDAP configuration
+
+```apacheconf
+<IfModule mod_ldap.c>
+  LDAPServer ldap://ldap.example.com
+  LDAPBindDN "cn=proftpd,dc=example,dc=com" "bindpassword"
+
+  # Base DN for user lookups
+  LDAPUsers "ou=People,dc=example,dc=com" "(uid=%v)"
+
+  # Base DN for group lookups
+  LDAPGroups "ou=Groups,dc=example,dc=com" "cn" "memberUid"
+</IfModule>
+```
+
+### Key directives
+
+**`LDAPServer`** — URI of the LDAP server. Supports `ldap://` and `ldaps://` (TLS):
+
+```apacheconf
+LDAPServer ldaps://ldap.example.com:636
+```
+
+**`LDAPBindDN` / `LDAPBindPassword`** — Credentials ProFTPD uses to bind to the directory. Omit for anonymous binds:
+
+```apacheconf
+LDAPBindDN "cn=ftpreader,dc=example,dc=com" "readonlypassword"
+```
+
+**`LDAPUsers`** — Base DN and filter for finding user entries. The `%v` placeholder is replaced with the login name:
+
+```apacheconf
+LDAPUsers "ou=People,dc=example,dc=com" "(uid=%v)"
+```
+
+**`LDAPGroups`** — Base DN, group name attribute, and member attribute for group lookups:
+
+```apacheconf
+LDAPGroups "ou=Groups,dc=example,dc=com" "cn" "memberUid"
+```
+
+### Active Directory example
+
+Active Directory uses `sAMAccountName` for usernames and `member` for group membership:
+
+```apacheconf
+<IfModule mod_ldap.c>
+  LDAPServer ldap://dc.corp.example.com
+
+  # Bind with a service account
+  LDAPBindDN "CN=ftpservice,CN=Users,DC=corp,DC=example,DC=com" "servicepassword"
+
+  # User lookup: search the Users container by sAMAccountName
+  LDAPUsers "CN=Users,DC=corp,DC=example,DC=com" "(sAMAccountName=%v)"
+
+  # Group lookup
+  LDAPGroups "CN=Users,DC=corp,DC=example,DC=com" "cn" "member"
+
+  RequireValidShell off
+</IfModule>
+```
+
+<Warning>
+LDAP attributes for UID and GID (`uidNumber`, `gidNumber`) must be present on user objects for ProFTPD to resolve them. In Active Directory, these are not set by default and require schema extensions or `mod_ldap` configuration to use fallback values.
+</Warning>
+
+### Combining LDAP with PAM
+
+If your LDAP directory handles password verification through PAM (for example, via `pam_ldap`), you can keep `mod_auth_unix` for user info while letting PAM do the credential check:
+
+```apacheconf
+AuthOrder mod_auth_pam.c* mod_auth_unix.c
+```
+
+Alternatively, use `mod_ldap` directly as the sole auth module:
+
+```apacheconf
+AuthOrder mod_ldap.c
+```

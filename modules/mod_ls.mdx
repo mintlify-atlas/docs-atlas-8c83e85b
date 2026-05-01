@@ -1,0 +1,162 @@
+---
+title: "mod_ls: directory listing configuration"
+description: "Reference for mod_ls directives that configure ProFTPD LIST and NLST output, fake ownership display, symlink visibility, and glob expansion."
+keywords: ["proftpd", "mod_ls", "directory listing", "LIST", "NLST", "DirFakeUser", "ListOptions", "ShowSymlinks"]
+---
+
+The `mod_ls` module handles the `LIST`, `NLST`, and `STAT` FTP commands. It is always compiled in and generates directory listings internally — ProFTPD never calls an external `/bin/ls` command. This design is deliberate: using an external binary would introduce process-execution overhead and potential security exposure. The module provides directives for controlling the appearance and behavior of those listings.
+
+---
+
+## Listing behavior
+
+### `ListOptions`
+
+```apacheconf
+ListOptions 'options' [strict] [maxdepth depth] [maxfiles count] [maxdirs count] \
+            [LISTOnly] [NLSTOnly] [NoErrorIfAbsent] [AdjustedSymlinks] [SortedNLST]
+```
+
+Configures optional listing behavior and sets default flags equivalent to `ls(1)` options (e.g. `-a` to show hidden files, `-R` for recursive listings). All parameters must appear on the **same line**. Only the first `ListOptions` directive in a configuration is used.
+
+**Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+```apacheconf
+# Show hidden files, long format, for all listing commands
+ListOptions "-al"
+
+# Return only file names (no path prefix) for NLST, for legacy clients
+ListOptions '-A -1 NLSTOnly'
+```
+
+#### `ListOptions` flags
+
+| Flag | Description |
+|---|---|
+| `strict` | Enables strict checking of listing arguments |
+| `maxdepth depth` | Limits recursive listing depth |
+| `maxfiles count` | Limits the number of files returned in a single listing |
+| `maxdirs count` | Limits the number of directories returned |
+| `LISTOnly` | Apply these options only to `LIST` commands, not `NLST`/`STAT` |
+| `NLSTOnly` | Apply these options only to `NLST` commands, not `LIST`/`STAT` |
+| `NoErrorIfAbsent` | Return `226` (success) instead of `450` (error) for listings of non-existent paths |
+| `AdjustedSymlinks` | Automatically adjust symlink targets in chrooted sessions (since 1.3.7rc1) |
+| `SortedNLST` | Return `NLST` results in alphabetical order (since 1.3.6rc3). Default is filesystem order. |
+
+<Note>
+By default, `NLST` returns filenames in the order returned by `readdir(3)`, which is typically filesystem-dependent (not alphabetical). Use `SortedNLST` if your FTP clients require sorted `NLST` output.
+</Note>
+
+---
+
+## Fake ownership display
+
+These directives alter how ownership appears in directory listings. They are **cosmetic only** — they do not affect real file permissions, access control, or system-level ownership.
+
+<ParamField path="DirFakeUser" type="string">
+  Displays all files as owned by a specified user in directory listings. When `on` without a display name, files appear owned by `ftp`. Use `~` to display the current user's own username.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  # All files appear owned by "ftp"
+  DirFakeUser on
+
+  # All files appear owned by "www-data"
+  DirFakeUser on www-data
+
+  # Files appear owned by the logged-in user
+  DirFakeUser on ~
+  ```
+</ParamField>
+
+<ParamField path="DirFakeGroup" type="string">
+  Displays all files as belonging to a specified group in directory listings. When `on` without a display name, group appears as `ftp`. Use `~` to show the user's primary group.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  DirFakeGroup on
+
+  DirFakeGroup on staff
+  ```
+</ParamField>
+
+<ParamField path="DirFakeMode" type="string">
+  Displays a uniform permission mode for all files and directories in listings. The execute bit for directories is added automatically when the read bit is set. Accepts an octal mode.
+
+  This directive is purely cosmetic — it has no effect on real access control. However, FTP mirroring tools may use the displayed permissions when replicating files.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`, `<Directory>`, `.ftpaccess`
+
+  ```apacheconf
+  # Show everything as read-only to clients
+  DirFakeMode 0444
+  ```
+</ParamField>
+
+---
+
+## Symlinks in listings
+
+<ParamField path="ShowSymlinks" type="boolean" default="on">
+  Controls whether symbolic links are displayed as symlinks (with `->` target) or as the linked file itself in directory listings. When `off`, symlinks show the target file's permissions and ownership instead.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  ShowSymlinks off
+  ```
+</ParamField>
+
+---
+
+## Listing style
+
+<ParamField path="ListStyle" type="string" default="Unix">
+  Switches between Unix-style and Windows-style directory listing format for `LIST` responses. Use `Windows` for FTP clients that only understand Windows-format listings.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  ListStyle Windows
+  ```
+
+  A `Windows`-style listing looks like:
+
+  ```text
+  11-30-15  07:29PM       <DIR>          documents
+  11-30-15  07:29PM                  4096 readme.txt
+  ```
+</ParamField>
+
+---
+
+## Glob expansion
+
+<ParamField path="UseGlobbing" type="boolean" default="on">
+  Enables or disables `glob(3)` expansion for wildcard characters (e.g. `*`, `?`) in `LIST`/`NLST` command arguments. Globbing has historically been a source of security vulnerabilities in FTP servers.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  # Disable glob expansion
+  UseGlobbing off
+  ```
+
+  <Warning>
+  The `glob(3)` function has been associated with past FTP security vulnerabilities (see CVE-2001-0249). Disable globbing if your clients do not require it.
+  </Warning>
+</ParamField>
+
+---
+
+## ProFTPD generates listings internally
+
+Unlike some FTP servers, ProFTPD does **not** fork an external `/bin/ls` process to generate directory listings. All `LIST`, `NLST`, and `STAT` output is produced by `mod_ls` directly in-process. This eliminates:
+
+- The overhead of process creation per listing request
+- Dependency on the host `ls` binary or its flags
+- Potential privilege escalation through external binary execution
+
+The `ListOptions` directive accepts flags that correspond to `ls(1)` options (such as `-a` to include hidden dot files, or `-R` for recursive listing), but these are interpreted internally by `mod_ls`.

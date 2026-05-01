@@ -1,0 +1,203 @@
+---
+title: "Monitoring ProFTPD with scoreboard and controls"
+description: "Use the ProFTPD scoreboard file and ftpdctl control interface to monitor active sessions, track transfers, and manage a running server in real time."
+keywords: ["proftpd monitoring", "scoreboard", "ftpdctl", "mod_ctrls", "ftpwho", "ftptop", "ftpcount", "ScoreboardFile", "controls"]
+---
+
+ProFTPD provides two primary mechanisms for monitoring a running server: the scoreboard file, which tracks every active session in a compact binary format, and the Controls interface, which lets you communicate directly with the daemon over a Unix domain socket without restarting it.
+
+## The scoreboard file
+
+The scoreboard is a binary file that the daemon maintains for every active FTP session. It is the data source for the `ftpwho`, `ftpcount`, and `ftptop` utility programs, and it is required for enforcing `MaxClients`, `MaxClientsPerUser`, and related connection-limit directives.
+
+### What the scoreboard tracks
+
+For the daemon process itself, the scoreboard records:
+
+- Daemon PID and uptime
+- ProFTPD version
+- Scoreboard file format identifier
+
+For each active session, it records:
+
+- Session PID, protocol (`ftp`, `ftps`, `sftp`), UID, GID, and username
+- Server IP address/port and virtual host name
+- Client IP address and DNS name
+- Session class and time since the session started
+- Current transfer: filename, command (`RETR` for downloads, `STOR` for uploads), bytes transferred so far, and percentage complete (downloads only)
+
+### Configuring the scoreboard
+
+```apacheconf
+# Set an explicit path (default: var/proftpd/proftpd.scoreboard)
+ScoreboardFile /var/run/proftpd.scoreboard
+
+# Mutex file for concurrent access — keep on a local filesystem
+ScoreboardMutex /var/run/proftpd.scoreboard.lck
+```
+
+<Warning>
+Never place `ScoreboardMutex` on an NFS or other networked filesystem. File locking over NFS is unreliable and will cause severe performance problems.
+</Warning>
+
+### Scoreboard scrubbing
+
+ProFTPD periodically scans the scoreboard and removes entries for sessions that are no longer alive (for example, sessions killed with `kill -9` that could not clean up after themselves). This process is called scrubbing.
+
+```apacheconf
+# Default: scrub every 30 seconds
+ScoreboardScrub on
+
+# Disable scrubbing on very busy servers to reduce lock contention
+ScoreboardScrub off
+
+# Scrub every 5 minutes instead
+ScoreboardScrub 300
+```
+
+When automatic scrubbing is off, you can trigger a manual scrub with:
+
+```bash
+ftpdctl scoreboard scrub
+```
+
+or by running the standalone `ftpscrub` utility.
+
+### Scoreboard utility commands
+
+| Command | Description |
+|---|---|
+| `ftpwho` | Lists all active FTP sessions with usernames and transfer status |
+| `ftpcount` | Reports the number of currently connected clients |
+| `ftptop` | Provides a `top`-like real-time view of active sessions |
+
+<Tip>
+On servers with very high connection rates where scoreboard lock contention becomes a bottleneck, you can set `ScoreboardFile /dev/null` to disable it entirely. Be aware that this disables `ftpwho`, `ftptop`, `ftpcount`, `ftpdctl kick`, and all `MaxClients*` directives.
+</Tip>
+
+## Using ps and ss to check processes
+
+Basic process and network checks require no additional ProFTPD configuration:
+
+```bash
+# Show all running proftpd processes
+ps aux | grep proftpd
+
+# List ports proftpd is listening on
+ss -tlnp | grep proftpd
+
+# Equivalent using netstat on older systems
+netstat -tlnp | grep proftpd
+```
+
+## The ftpdctl control interface
+
+`ftpdctl` is a command-line client that communicates with a running ProFTPD daemon over a Unix domain socket. It requires `mod_ctrls` to be compiled in (using `--enable-ctrls`) and configured with `ControlsEngine on`.
+
+Controls only work with `ServerType standalone`. Servers run via `inetd` or `xinetd` cannot use `ftpdctl`.
+
+### Enabling mod_ctrls
+
+```apacheconf
+<IfModule mod_ctrls.c>
+  ControlsEngine        on
+  ControlsLog           /var/log/proftpd/controls.log
+  ControlsInterval      5
+  ControlsMaxClients    2
+  ControlsSocket        /var/run/proftpd.sock
+  ControlsSocketOwner   root root
+  ControlsSocketACL     allow group ftpadm
+  ControlsACLs          all allow group ftpadm
+</IfModule>
+```
+
+<Note>
+By default, all users including `root` are denied access to all control actions. Access must be explicitly granted via `ControlsACLs` and `ControlsSocketACL`. These ACLs use **system** users and groups, not ProFTPD virtual users.
+</Note>
+
+### Basic mod_ctrls actions
+
+| Action | Description |
+|---|---|
+| `ftpdctl help` | List all registered control actions |
+| `ftpdctl lsctrl` | List all currently enabled control actions and their modules |
+| `ftpdctl rmctrl <action>` | Disable a control action |
+| `ftpdctl insctrl <action>` | Re-enable a disabled control action |
+
+### mod_ctrls_admin for administrative controls
+
+`mod_ctrls_admin` extends the control interface with actions for managing the running daemon:
+
+```apacheconf
+<IfModule mod_ctrls_admin.c>
+  AdminControlsACLs all allow group ftpadm
+</IfModule>
+```
+
+| Action | Description |
+|---|---|
+| `ftpdctl status` | Show server status and uptime |
+| `ftpdctl dump` | Dump the current configuration to the controls log |
+| `ftpdctl kick user <username>` | Disconnect a specific user by name |
+| `ftpdctl restart` | Reload configuration (equivalent to SIGHUP) |
+| `ftpdctl shutdown` | Gracefully stop the server |
+| `ftpdctl debug level <n>` | Change the debug level at runtime |
+| `ftpdctl trace <channel>:<level>` | Adjust trace logging at runtime without restarting |
+
+### Kicking a connected user
+
+```bash
+# Disconnect user "alice"
+ftpdctl kick user alice
+
+# Kick by IP address
+ftpdctl kick host 192.168.1.50
+```
+
+### Adjusting trace logging at runtime
+
+Enable trace logging for a specific channel without restarting:
+
+```bash
+# Turn on mod_tls tracing at level 20
+ftpdctl trace tls:20
+
+# Turn off all tracing
+ftpdctl trace DEFAULT:0
+```
+
+<Note>
+Runtime trace level changes apply only to new sessions, not to sessions already in progress.
+</Note>
+
+### Example combined configuration
+
+```apacheconf
+<IfModule mod_ctrls.c>
+  ControlsEngine        on
+  ControlsACLs          all allow group ftpadm
+  ControlsMaxClients    2
+  ControlsLog           /var/log/proftpd/controls.log
+  ControlsInterval      5
+  ControlsSocketACL     allow group ftpadm
+  ControlsSocket        /var/run/proftpd.sock
+  ControlsSocketOwner   root root
+
+  <IfModule mod_ctrls_admin.c>
+    AdminControlsACLs all allow user alice,bob
+  </IfModule>
+</IfModule>
+```
+
+In this configuration, `alice` and `bob` can use all `mod_ctrls_admin` actions, but only if they are also members of group `ftpadm` (which controls access to the socket itself).
+
+## SNMP monitoring with mod_snmp
+
+For environments that use SNMP-based monitoring infrastructure, the `mod_snmp` contrib module exposes ProFTPD statistics as SNMP MIB objects. This allows tools such as Nagios, Zabbix, or Prometheus SNMP exporters to poll the server for:
+
+- Active session counts
+- Bytes uploaded and downloaded
+- Login success and failure counts
+- Server uptime
+
+Enable it by compiling ProFTPD with `--with-modules=mod_snmp` and configuring an SNMP community string and listening address in `proftpd.conf`. Refer to the `mod_snmp` module documentation for the full MIB definition and configuration reference.

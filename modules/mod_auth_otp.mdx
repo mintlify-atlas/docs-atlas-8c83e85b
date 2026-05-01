@@ -1,0 +1,246 @@
+---
+title: "mod_auth_otp: one-time password authentication"
+description: "Add TOTP and HOTP two-factor authentication to ProFTPD for FTP and SFTP sessions using mod_auth_otp with Google Authenticator-compatible apps."
+keywords: ["mod_auth_otp", "OTP", "TOTP", "HOTP", "two-factor authentication", "2FA", "Google Authenticator", "AuthOTPEngine", "AuthOTPTable", "one-time password"]
+---
+
+The `mod_auth_otp` module adds one-time password (OTP) authentication to ProFTPD. It implements both TOTP (Time-Based One-Time Password, RFC 6238) and HOTP (HMAC-Based One-Time Password, RFC 4226), the same standards used by Google Authenticator, Authy, and most modern authenticator apps. When enabled, users must supply a rotating 6-digit code in addition to (or instead of) their regular password, depending on your `AuthOrder` configuration.
+
+<Note>
+`mod_auth_otp` requires `mod_sql` to store and retrieve per-user shared secrets and counters. Both modules must be compiled in, with `mod_sql` appearing before `mod_auth_otp` in the `--with-modules` list.
+</Note>
+
+## What OTP provides
+
+TOTP codes are valid for 30-second windows based on the current time; users open their authenticator app and enter the displayed code. HOTP codes are counter-based and advance with each successful use. Both algorithms share a secret key between the server and the user's authenticator app — `mod_auth_otp` reads this secret from a SQL table.
+
+For SFTP sessions, the OTP code is delivered through the SSH `keyboard-interactive` authentication mechanism, which prompts the user for the verification code after their SSH handshake.
+
+## Enabling the module
+
+### AuthOTPEngine
+
+```apacheconf
+AuthOTPEngine on
+```
+
+Enables OTP handling for all FTP/FTPS and SFTP/SCP sessions on this server or virtual host. OTP is disabled by default.
+
+### AuthOTPAlgorithm
+
+```apacheconf
+AuthOTPAlgorithm totp
+```
+
+Selects the OTP algorithm. Options are:
+
+| Value | Description |
+|---|---|
+| `totp` | Time-based (HMAC-SHA1), 30-second window — default |
+| `totp-sha256` | Time-based using HMAC-SHA256 |
+| `totp-sha512` | Time-based using HMAC-SHA512 |
+| `hotp` | Counter-based (HMAC-SHA1) |
+
+`totp` is compatible with Google Authenticator, Authy, and most RFC 6238 apps.
+
+## OTP table
+
+### AuthOTPTable
+
+```apacheconf
+AuthOTPTable sql:/get-query-name/update-query-name
+```
+
+Tells `mod_auth_otp` where to read and write per-user OTP data. The value references two `SQLNamedQuery` directives: one `SELECT` query (to retrieve the shared secret and counter) and one `UPDATE` query (to persist the counter after each successful verification).
+
+The SQL table must have at minimum these columns:
+
+```sql
+CREATE TABLE auth_otp (
+  user    TEXT    NOT NULL PRIMARY KEY,
+  secret  TEXT    NOT NULL,  -- base32-encoded shared secret
+  counter INTEGER NOT NULL DEFAULT 0
+);
+```
+
+The `secret` column **must** contain a Base32-encoded string. This matches the format produced by `google-authenticator` and expected by all standard authenticator apps.
+
+### AuthOTPTableLock
+
+```apacheconf
+AuthOTPTableLock /var/run/proftpd/auth_otp.lock
+```
+
+Path to a lockfile used to serialize counter updates. Recommended for HOTP (counter-based) to prevent race conditions when multiple sessions authenticate at the same time. Not required for TOTP.
+
+<Warning>
+Do not place `AuthOTPTableLock` on an NFS or any network filesystem. Use a local path.
+</Warning>
+
+## Logging
+
+### AuthOTPLog
+
+```apacheconf
+AuthOTPLog /var/log/proftpd/auth_otp.log
+```
+
+Writes OTP authentication results to the specified file. The log records successes, failures, and missing table entries:
+
+```text
+2024-01-18 12:42:40,115 mod_auth_otp/0.2[27484]: SUCCESS: user 'alice' provided valid OTP code
+2024-01-18 12:35:46,725 mod_auth_otp/0.2[27192]: user 'bob' has no OTP info in AuthOTPTable
+2024-01-18 12:36:47,152 mod_auth_otp/0.2[27192]: FAILED: user 'bob' provided invalid OTP code
+```
+
+## Options
+
+### AuthOTPOptions
+
+```apacheconf
+AuthOTPOptions FTPStandardResponse OptionalTableEntry
+```
+
+Accepts one or more option keywords:
+
+| Option | Description |
+|---|---|
+| `FTPStandardResponse` | Use the standard `331 Password required` response instead of revealing that OTP is expected |
+| `DisplayVerificationCode` | Echo the OTP code as the user types it (hidden by default) |
+| `OptionalTableEntry` | Allow logins for users who have no entry in `AuthOTPTable`, delegating to the next auth module |
+| `RequireTableEntry` | Fail logins for users who have no entry in `AuthOTPTable` (default since ProFTPD 1.3.9rc1) |
+
+## TOTP configuration example
+
+```apacheconf
+<IfModule mod_sql.c>
+  SQLConnectInfo ftpdb@127.0.0.1 ftpadmin s3cret
+  SQLAuthTypes Crypt
+  SQLUserInfo users username passwd uid gid homedir shell
+  SQLAuthenticate users groups
+
+  # TOTP: only the secret is needed; the counter comes from the clock
+  SQLNamedQuery get-user-totp SELECT \
+    "secret FROM auth_otp WHERE user = '%{0}'"
+  SQLNamedQuery update-user-totp UPDATE \
+    "counter = %{1} WHERE user = '%{0}'" auth_otp
+</IfModule>
+
+<IfModule mod_auth_otp.c>
+  AuthOTPEngine on
+  AuthOTPAlgorithm totp
+  AuthOTPTable sql:/get-user-totp/update-user-totp
+  AuthOTPLog /var/log/proftpd/auth_otp.log
+</IfModule>
+```
+
+## HOTP configuration example
+
+```apacheconf
+<IfModule mod_sql.c>
+  # HOTP: both secret and counter are retrieved and updated
+  SQLNamedQuery get-user-hotp SELECT \
+    "secret, counter FROM auth_otp WHERE user = '%{0}'"
+  SQLNamedQuery update-user-hotp UPDATE \
+    "counter = %{1} WHERE user = '%{0}'" auth_otp
+</IfModule>
+
+<IfModule mod_auth_otp.c>
+  AuthOTPEngine on
+  AuthOTPAlgorithm hotp
+  AuthOTPTable sql:/get-user-hotp/update-user-hotp
+  AuthOTPTableLock /var/run/proftpd/auth_otp.lock
+  AuthOTPLog /var/log/proftpd/auth_otp.log
+</IfModule>
+```
+
+## Enforcing OTP for all users
+
+To require OTP for every login and prevent non-OTP authentication from succeeding even if `mod_auth_otp` encounters an error, make it authoritative with `AuthOrder`:
+
+```apacheconf
+# mod_auth_otp* — the asterisk makes it authoritative
+AuthOrder mod_auth_otp.c* mod_sql.c
+
+<IfModule mod_auth_otp.c>
+  AuthOTPEngine on
+  AuthOTPAlgorithm totp
+  AuthOTPTable sql:/get-user-totp/update-user-totp
+  # Fail users who have no OTP entry (no unprotected accounts)
+  AuthOTPOptions FTPStandardResponse
+</IfModule>
+```
+
+## SFTP support
+
+For SFTP sessions, OTP is delivered via SSH `keyboard-interactive` authentication. Include both `mod_sftp` and `mod_auth_otp` in your build. `mod_auth_otp` **must** appear after `mod_sftp` in the module list:
+
+```bash
+./configure --with-modules=...:mod_sftp:mod_auth_otp:...
+```
+
+To restrict SFTP logins to public key or OTP (no plain password):
+
+```apacheconf
+SFTPAuthMethods publickey password+keyboard-interactive
+```
+
+## Enrolling users
+
+<Steps>
+  <Step title="Install Google Authenticator CLI">
+    ```bash
+    # Debian / Ubuntu
+    apt-get install libpam-google-authenticator
+
+    # RHEL / Fedora
+    dnf install google-authenticator
+    ```
+  </Step>
+  <Step title="Generate a secret for the user">
+    ```bash
+    google-authenticator --time-based --disallow-reuse --force
+    # Outputs a Base32 secret and a QR code URL
+    ```
+  </Step>
+  <Step title="Insert the secret into the database">
+    ```sql
+    INSERT INTO auth_otp (user, secret, counter)
+    VALUES ('alice', 'JBSWY3DPEHPK3PXP', 0);
+    ```
+  </Step>
+  <Step title="Have the user scan the QR code">
+    The user opens Google Authenticator, Authy, or any TOTP-compatible app and scans the QR code or enters the secret manually.
+  </Step>
+</Steps>
+
+## Compatible authenticator apps
+
+- Google Authenticator (iOS, Android)
+- Authy (iOS, Android, desktop)
+- Microsoft Authenticator
+- 1Password (built-in TOTP)
+- Any RFC 6238 / RFC 4226 compliant app
+
+## Compile-time setup
+
+```bash
+# mod_sql must precede mod_auth_otp
+./configure --enable-openssl \
+  --with-modules=mod_sql:mod_sql_sqlite:mod_auth_otp
+
+make
+make install
+```
+
+<Warning>
+If `mod_sql` does not appear before `mod_auth_otp` in `--with-modules`, `mod_auth_otp` will log an error and all OTP logins will fail: `Missing required 'mod_sql.c'; HOTP/TOTP logins will FAIL`.
+</Warning>
+
+For a DSO build:
+
+```bash
+./configure --enable-dso --enable-openssl --with-shared=mod_auth_otp
+```
+
+When loading as a DSO, ensure `LoadModule mod_sftp.c` appears before `LoadModule mod_auth_otp.c` in your configuration.

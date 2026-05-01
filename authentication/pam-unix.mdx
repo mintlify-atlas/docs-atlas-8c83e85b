@@ -1,0 +1,162 @@
+---
+title: "Unix and PAM authentication setup"
+description: "Configure ProFTPD to authenticate users against Unix /etc/passwd or PAM, including shadow password support, shell checks, and ftpusers deny lists."
+keywords: ["mod_auth_unix", "mod_auth_pam", "PAM", "NSS", "AuthPAM", "RequireValidShell", "UseFtpUsers", "shadow passwords"]
+---
+
+ProFTPD's two most commonly used authentication backends are `mod_auth_unix`, which reads user accounts from `/etc/passwd` and `/etc/shadow`, and `mod_auth_pam`, which adds a PAM verification step on top. Both modules are compiled into ProFTPD by default on most platforms.
+
+## mod_auth_unix: system account authentication
+
+`mod_auth_unix` is the simplest backend. It looks up users in the system's standard passwd database — normally `/etc/passwd` and `/etc/group` — using the standard C library functions.
+
+When `DefaultRoot ~` is in effect, ProFTPD `chroot()`s users into their home directories. After the chroot, `/etc/passwd` is no longer accessible by the usual path. The `PersistentPasswd` directive controls how `mod_auth_unix` handles this:
+
+```apacheconf
+# Keep /etc/passwd open across chroot (default on many platforms)
+PersistentPasswd on
+
+# Use libc lookups instead of a persistent file descriptor (required for NIS/NSS)
+PersistentPasswd off
+```
+
+<Warning>
+If you use NIS, NIS+, or NSS modules for user lookups, set `PersistentPasswd off`. Keeping the file descriptor open prevents NSS from functioning correctly inside a chroot.
+</Warning>
+
+Shadow password support (reading `/etc/shadow` for expired account information) is handled automatically by `mod_auth_unix` on platforms that have shadow libraries. For reliable handling of expired and locked passwords, however, PAM provides more consistent behavior across platforms — see [mod_auth_pam](#mod_auth_pam-pam-authentication) below.
+
+## mod_auth_pam: PAM authentication
+
+PAM (Pluggable Authentication Modules) provides a yes/no answer to the question "Is this password correct?" It does **not** supply the user's UID, GID, home directory, or shell — that information still comes from `mod_auth_unix` or another backend.
+
+<Note>
+This distinction between PAM and NSS is important. PAM handles **password verification**. NSS (Name Service Switch) handles **user information lookup**. ProFTPD uses standard libc functions for user lookups, which go through NSS, while PAM covers only the credential check.
+</Note>
+
+By default, ProFTPD uses PAM as an **additional** check during logins, but a PAM failure does not automatically block access. To make PAM results authoritative — so that a PAM rejection prevents login even if `mod_auth_unix` would have succeeded — use `AuthOrder`:
+
+```apacheconf
+# PAM check is authoritative; mod_auth_unix provides user info
+AuthOrder mod_auth_pam.c* mod_auth_unix.c
+```
+
+### Disabling PAM
+
+If you are using a non-Unix auth module (such as `mod_sql`) and do not need PAM checks, disable PAM entirely:
+
+```apacheconf
+<IfModule mod_auth_pam.c>
+  AuthPAM off
+</IfModule>
+```
+
+### Configuring the PAM service name
+
+ProFTPD uses the `ftp` PAM service by default. On platforms like FreeBSD where the configuration is named `ftpd`, change it:
+
+```apacheconf
+<IfModule mod_auth_pam.c>
+  AuthPAMConfig ftpd
+</IfModule>
+```
+
+### Platform-specific PAM configuration
+
+<Tabs>
+  <Tab title="Linux (Red Hat/CentOS)">
+    Edit `/etc/pam.d/ftp`:
+
+    ```text
+    #%PAM-1.0
+    auth       required     /lib/security/pam_pwdb.so shadow nullok
+    account    required     /lib/security/pam_pwdb.so
+    session    required     /lib/security/pam_pwdb.so
+    ```
+
+    On 64-bit systems, replace `/lib/security/` with `/lib64/security/`.
+  </Tab>
+  <Tab title="Linux (SuSE)">
+    Edit `/etc/pam.d/ftp`:
+
+    ```text
+    #%PAM-1.0
+    auth       required     /lib/security/pam_unix.so shadow nullok
+    account    required     /lib/security/pam_unix.so
+    session    required     /lib/security/pam_unix.so
+    ```
+  </Tab>
+  <Tab title="FreeBSD">
+    Edit `/etc/pam.d/ftpd`:
+
+    ```text
+    ftpd auth    required    pam_unix.so         try_first_pass
+    ftpd account required    pam_unix.so         try_first_pass
+    ftpd session required    pam_permit.so
+    ```
+
+    Then set the service name in `proftpd.conf`:
+
+    ```apacheconf
+    <IfModule mod_auth_pam.c>
+      AuthPAMConfig ftpd
+    </IfModule>
+    ```
+  </Tab>
+</Tabs>
+
+## Handling expired passwords
+
+`mod_auth_unix` interprets shadow password expiry fields, but different Unix implementations define the special values differently. For consistent handling of aged and expired passwords, use PAM with `AuthOrder`:
+
+```apacheconf
+# Make PAM authoritative so its account expiry rules are enforced
+AuthOrder mod_auth_pam.c* mod_auth_unix.c
+```
+
+## RequireValidShell
+
+By default, ProFTPD denies logins to users whose shell is not listed in `/etc/shells`. This mirrors the behavior of other Unix FTP servers and is a common way to prevent shell-less system accounts from logging in via FTP.
+
+```apacheconf
+# Deny logins where the user's shell is not in /etc/shells (default)
+RequireValidShell on
+
+# Allow logins regardless of shell (needed for virtual users)
+RequireValidShell off
+```
+
+<Tip>
+`RequireValidShell off` is required when using virtual users defined in `AuthUserFile` or SQL tables, since those users typically have no real shell or have a placeholder like `/bin/false`.
+</Tip>
+
+## UseFtpUsers: the /etc/ftpusers deny list
+
+ProFTPD honors `/etc/ftpusers` by default, a file inherited from `wu-ftpd`. Any username found in that file is **denied** FTP access, regardless of a valid password. The file name is counterintuitive — it is a deny list, not an allow list.
+
+```apacheconf
+# Stop checking /etc/ftpusers
+UseFtpUsers off
+```
+
+<Note>
+`/etc/ftpusers` typically contains sensitive system accounts like `root`, `daemon`, and `bin`. Review this file before disabling the check.
+</Note>
+
+## Putting it together
+
+A typical configuration using system accounts with PAM enforcement:
+
+```apacheconf
+# Require PAM to pass; fall back to Unix for user info
+AuthOrder mod_auth_pam.c* mod_auth_unix.c
+
+# Deny logins for accounts with shells not in /etc/shells
+RequireValidShell on
+
+# Use /etc/ftpusers deny list
+UseFtpUsers on
+
+# NIS/NSS users: disable persistent file descriptor
+# PersistentPasswd off
+```

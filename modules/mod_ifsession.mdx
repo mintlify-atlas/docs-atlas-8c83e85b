@@ -1,0 +1,211 @@
+---
+title: "mod_ifsession: per-session configuration"
+description: "Apply different ProFTPD configurations per user, group, or connection class using mod_ifsession conditional IfUser, IfGroup, and IfClass blocks."
+keywords: ["proftpd mod_ifsession", "IfUser", "IfGroup", "IfClass", "IfAuthenticated", "per-user config", "proftpd.conf"]
+---
+
+`mod_ifsession` provides conditional configuration blocks that ProFTPD evaluates at session time, after the client has connected and authenticated. Rather than writing separate virtual host blocks for each user type, you wrap configuration directives in `<IfUser>`, `<IfGroup>`, `<IfClass>`, or `<IfAuthenticated>` contexts that activate only for matching sessions. This lets a single `proftpd.conf` serve users with different chroot roots, transfer rate limits, allowed commands, and security requirements.
+
+<Note>
+`mod_ifsession` is a contrib module and is not compiled by default. Build it with `./configure --with-modules=mod_ifsession`. When loading modules as DSOs, `mod_ifsession` **must be loaded last** so that its per-session overrides are applied after all other modules have registered their configuration.
+</Note>
+
+## Timing of context evaluation
+
+The four context types activate at different points in the session lifecycle:
+
+| Context | Activates |
+|---|---|
+| `<IfClass>` | Immediately when the client connects, before authentication |
+| `<IfUser>` | After the client successfully authenticates |
+| `<IfGroup>` | After the client successfully authenticates |
+| `<IfAuthenticated>` | After the client successfully authenticates |
+
+Because `<IfUser>` and `<IfGroup>` contexts are applied only post-authentication, some directives that influence the session before authentication — such as `DefaultRoot`, `CreateHome`, `AuthUserFile`, and `DisplayConnect` — cannot be set through these contexts.
+
+<Tip>
+`DefaultRoot` and `DefaultChdir` already support group expressions in their own syntax, which means you can achieve per-group chroot behavior without needing `mod_ifsession` for those specific directives.
+</Tip>
+
+## Context directives
+
+### `<IfUser>`
+
+Applies enclosed directives when the authenticated username matches the given expression. The default logic is OR — the session matches if the user is **any** of the listed names.
+
+```apacheconf
+<IfUser alice>
+  # directives applied only for user alice
+</IfUser>
+```
+
+Use `!` to negate — match everyone except the named user:
+
+```apacheconf
+<IfUser !ftpadmin>
+  # applied to all users except ftpadmin
+  <Directory />
+    DirFakeUser on ~
+    DirFakeGroup on ~
+  </Directory>
+</IfUser>
+```
+
+Use the `regex` keyword to match by pattern:
+
+```apacheconf
+<IfUser regex ^ftp>
+  # match usernames starting with "ftp"
+  PathDenyFilter \.conf$
+</IfUser>
+```
+
+The `AND` and `OR` prefix keywords change how multiple names in the expression are combined:
+
+```apacheconf
+<IfUser OR alice bob carol>
+  # applies if the user is alice, bob, or carol
+</IfUser>
+```
+
+### `<IfGroup>`
+
+Applies enclosed directives when the authenticated user belongs to the specified group. The default logic is AND — all listed group names must match.
+
+```apacheconf
+<IfGroup ftpusers>
+  MaxUploadSpeed 512
+</IfGroup>
+```
+
+Negate with `!`:
+
+```apacheconf
+<IfGroup !webusers>
+  # deny HTML uploads to users not in webusers
+  PathDenyFilter \.html?$
+</IfGroup>
+```
+
+Use `OR` to match any one of several groups:
+
+```apacheconf
+<IfGroup OR partners vendors>
+  TransferRate RETR 2048
+</IfGroup>
+```
+
+### `<IfClass>`
+
+Applies enclosed directives when the connecting client belongs to the named connection class. `<IfClass>` is evaluated at connect time, before authentication, so it can affect directives that `<IfUser>` and `<IfGroup>` cannot.
+
+```apacheconf
+<Class local>
+  From 192.168.0.0/16
+</Class>
+
+<IfClass local>
+  TransferRate RETR 0    # unlimited for LAN clients
+  TransferRate STOR 0
+</IfClass>
+```
+
+The default logic for `<IfClass>` is OR. Use `AND` to require multiple class memberships:
+
+```apacheconf
+<IfClass AND trusted internal>
+  # only when both classes match
+  MaxStoreFileSize 0
+</IfClass>
+```
+
+### `<IfAuthenticated>`
+
+Applies enclosed directives to any session where the client has successfully authenticated. Useful for configuration that must not be active during anonymous or pre-auth probing, such as SQL logging.
+
+```apacheconf
+<IfAuthenticated>
+  SQLLog RETR,STOR accesslog
+</IfAuthenticated>
+```
+
+## Loading order
+
+When using DSO modules, `mod_ifsession` must be the **last** `LoadModule` entry:
+
+```apacheconf
+<IfModule mod_dso.c>
+  LoadModule mod_sql.c
+  LoadModule mod_sql_mysql.c
+  LoadModule mod_tls.c
+  LoadModule mod_rewrite.c
+  LoadModule mod_ifsession.c   # must be last
+</IfModule>
+```
+
+If `mod_ifsession` is not loaded last, its per-session overrides may not take effect correctly.
+
+## Example: different chroot per group
+
+Assign distinct chroot jail directories based on group membership:
+
+```apacheconf
+<IfGroup ftpusers>
+  DefaultRoot /srv/ftp/users/%u
+</IfGroup>
+
+<IfGroup partners>
+  DefaultRoot /srv/ftp/partners/%u
+</IfGroup>
+
+<IfGroup admins>
+  # Admins are not chrooted
+  DefaultRoot /
+</IfGroup>
+```
+
+## Example: bandwidth limits per connection class
+
+Give LAN clients full speed and throttle external clients:
+
+```apacheconf
+<Class lan>
+  From 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16
+</Class>
+
+<IfClass lan>
+  TransferRate RETR 0   # unlimited
+  TransferRate STOR 0
+</IfClass>
+
+<IfClass !lan>
+  TransferRate RETR 1024   # 1 MB/s for external connections
+  TransferRate STOR 512
+</IfClass>
+```
+
+## Example: TLS requirement for a specific group
+
+Require FTPS for members of the `secure` group while allowing plain FTP for others:
+
+```apacheconf
+<IfGroup secure>
+  TLSRequired on
+</IfGroup>
+```
+
+## Example: restricting commands per user
+
+Block the `DELE` command for all users except `ftpadmin`:
+
+```apacheconf
+<IfUser !ftpadmin>
+  <Limit DELE>
+    DenyAll
+  </Limit>
+</IfUser>
+```
+
+<Warning>
+Several directives that affect the session before authentication cannot be conditionally applied using `<IfUser>` or `<IfGroup>`. This includes `DefaultRoot`, `CreateHome`, `AuthUserFile`, `AuthGroupFile`, `DisplayConnect`, `TransferLog`, and directives from `mod_auth_pam`. Use `<IfClass>` for pre-authentication conditions, or use the built-in group expression syntax on directives like `DefaultRoot`.
+</Warning>

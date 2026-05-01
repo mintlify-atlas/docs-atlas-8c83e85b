@@ -1,0 +1,358 @@
+---
+title: "mod_tls: TLS/SSL encryption for FTP"
+description: "mod_tls reference for enabling FTPS in ProFTPD: TLS certificates, protocol versions, cipher suites, client verification, and OCSP stapling directives."
+keywords: ["mod_tls", "FTPS", "TLS", "SSL", "FTP encryption", "proftpd tls", "TLSEngine", "TLSRequired"]
+---
+
+`mod_tls` adds TLS/SSL encryption to ProFTPD, implementing FTPS as defined in RFC 4217. It wraps both the FTP control channel and data channels in SSL/TLS, allowing you to enforce encrypted authentication and transfers. The module requires OpenSSL and is not compiled by default — you must enable it at build time with `--with-modules=mod_tls`.
+
+<Note>
+FTPS (FTP over TLS) is distinct from SFTP (SSH File Transfer Protocol). FTPS uses the standard FTP protocol on port 21 with TLS negotiated via the `AUTH TLS` command. For SSH-based transfers, see [`mod_sftp`](/modules/mod_sftp).
+</Note>
+
+## Installation
+
+Build ProFTPD with `mod_tls` included:
+
+```bash
+./configure --with-modules=mod_tls
+make && make install
+```
+
+To build as a DSO module:
+
+```bash
+./configure --enable-dso --with-shared=mod_tls
+make && make install
+```
+
+## Directives
+
+### TLSEngine
+
+Enables or disables the TLS engine for a server or virtual host. By default, `mod_tls` is disabled for all servers.
+
+<ParamField path="TLSEngine" type="on|off" default="off">
+  Enable TLS processing for this server context. Set to `on` in the server config or inside a `<VirtualHost>` block.
+</ParamField>
+
+```apacheconf
+TLSEngine on
+```
+
+---
+
+### TLSLog
+
+Specifies the log file for `mod_tls` activity. Use an absolute path. The path must not be world-writable and must not be a symbolic link (unless `AllowLogSymlinks on` is set).
+
+<ParamField path="TLSLog" type="path" default="none">
+  Full path to the TLS log file.
+</ParamField>
+
+```apacheconf
+TLSLog /var/log/proftpd/tls.log
+```
+
+---
+
+### TLSProtocol
+
+Sets the SSL/TLS protocol versions that clients may use. Multiple versions can be listed. SSLv2 is permanently disabled; SSLv3 has been disabled since ProFTPD 1.3.6rc1.
+
+<ParamField path="TLSProtocol" type="protocol..." default="TLSv1">
+  Space-separated list of allowed protocol versions: `TLSv1`, `TLSv1.1`, `TLSv1.2`, `TLSv1.3`. Can also use `ALL` with `+`/`-` modifiers.
+</ParamField>
+
+```apacheconf
+# Require TLSv1.2 or TLSv1.3 only (recommended)
+TLSProtocol TLSv1.2 TLSv1.3
+
+# Enable all protocols except SSLv3
+TLSProtocol ALL -SSLv3
+```
+
+<Warning>
+Do not enable `TLSv1` or `TLSv1.1` in new deployments. These versions have known vulnerabilities (BEAST, POODLE). Require TLSv1.2 at minimum.
+</Warning>
+
+---
+
+### TLSRequired
+
+Defines the security policy for which channels must use TLS. This is the primary directive for enforcing encrypted connections.
+
+<ParamField path="TLSRequired" type="on|off|ctrl|data|auth|auth+data|!data|ctrl+!data" default="off">
+  Controls which channels require TLS. Key values:
+  - `on` — require TLS on both control and data channels
+  - `off` — no TLS requirement
+  - `ctrl` — require TLS on the control channel only
+  - `data` — require TLS on the data channel only
+  - `auth` — require TLS for authentication only; allow `CCC` afterward
+  - `auth+data` — require TLS for auth and data, allow `CCC` on control channel
+  - `!data` — reject TLS protection on the data channel
+</ParamField>
+
+```apacheconf
+# Most common: require TLS everywhere
+TLSRequired on
+
+# Protect credentials but allow unencrypted data transfers
+TLSRequired ctrl
+```
+
+---
+
+### TLSRSACertificateFile
+
+Path to the PEM-encoded RSA certificate file for the server. Optionally, the private key may also be in this file, but keeping them separate is strongly recommended.
+
+<ParamField path="TLSRSACertificateFile" type="path" default="none">
+  Absolute path to the PEM-encoded RSA server certificate.
+</ParamField>
+
+```apacheconf
+TLSRSACertificateFile /etc/proftpd/tls/server.crt
+```
+
+---
+
+### TLSRSACertificateKeyFile
+
+Path to the PEM-encoded RSA private key file. Use this if the private key is not bundled in `TLSRSACertificateFile`.
+
+<ParamField path="TLSRSACertificateKeyFile" type="path" default="none">
+  Absolute path to the RSA private key file.
+</ParamField>
+
+```apacheconf
+TLSRSACertificateKeyFile /etc/proftpd/tls/server.key
+```
+
+---
+
+### TLSECCertificateFile
+
+Path to the PEM-encoded EC (elliptic curve) certificate for the server. Available since ProFTPD 1.3.5rc4. Requires OpenSSL built with EC support (`PR_USE_OPENSSL_ECC`).
+
+<ParamField path="TLSECCertificateFile" type="path" default="none">
+  Absolute path to the PEM-encoded EC server certificate.
+</ParamField>
+
+```apacheconf
+TLSECCertificateFile /etc/proftpd/tls/server-ec.crt
+```
+
+---
+
+### TLSECCertificateKeyFile
+
+Path to the PEM-encoded EC private key file.
+
+<ParamField path="TLSECCertificateKeyFile" type="path" default="none">
+  Absolute path to the EC private key file.
+</ParamField>
+
+```apacheconf
+TLSECCertificateKeyFile /etc/proftpd/tls/server-ec.key
+```
+
+---
+
+### TLSCACertificateFile
+
+Path to a PEM file containing one or more CA certificates used to verify client certificates. Required if `TLSVerifyClient` is `on` or `optional`.
+
+<ParamField path="TLSCACertificateFile" type="path" default="none">
+  Absolute path to the PEM-encoded CA certificate bundle.
+</ParamField>
+
+```apacheconf
+TLSCACertificateFile /etc/proftpd/tls/ca-bundle.pem
+```
+
+---
+
+### TLSCACertificatePath
+
+Directory containing PEM-encoded CA certificates for client verification. Files must be named with their OpenSSL hash (use `c_rehash` to create the symlinks).
+
+<ParamField path="TLSCACertificatePath" type="directory" default="none">
+  Path to a directory of hashed CA certificate files.
+</ParamField>
+
+```apacheconf
+TLSCACertificatePath /etc/proftpd/tls/ca/
+```
+
+---
+
+### TLSVerifyClient
+
+Controls whether `mod_tls` requests and verifies client certificates.
+
+<ParamField path="TLSVerifyClient" type="on|off|optional" default="off">
+  - `off` — do not request client certificates
+  - `on` — require a valid client certificate; reject connections without one
+  - `optional` — request a client certificate but do not fail if absent
+</ParamField>
+
+```apacheconf
+# Request but do not require client certificates
+TLSVerifyClient optional
+```
+
+---
+
+### TLSCipherSuite
+
+Sets the list of cipher suites offered during TLS negotiation. The default is `DEFAULT:!ADH:!EXPORT:!DES`. `mod_tls` automatically prepends `!EXPORT` to block export-grade ciphers. For TLSv1.3, use the protocol prefix.
+
+<ParamField path="TLSCipherSuite" type="[protocol] cipher-list" default="DEFAULT:!ADH:!EXPORT:!DES">
+  OpenSSL cipher list string. Optionally prefix with `TLSv1.2` or `TLSv1.3` to configure per-protocol suites.
+</ParamField>
+
+```apacheconf
+# TLSv1.2 cipher suite (strong only)
+TLSCipherSuite TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305
+
+# TLSv1.3 cipher suites
+TLSCipherSuite TLSv1.3 TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256
+```
+
+<Tip>
+Use `openssl ciphers -v '<cipher-list>'` to verify what ciphers your string selects.
+</Tip>
+
+---
+
+### TLSOptions
+
+Configures miscellaneous optional behaviors of `mod_tls`. Multiple options can be listed on one line.
+
+<ParamField path="TLSOptions" type="option..." default="none">
+  Space-separated list of option flags. Common values:
+
+  - `NoSessionReuseRequired` — allow clients (e.g. curl) that do not reuse the SSL session for data connections
+  - `AllowClientRenegotiations` — permit client-initiated TLS renegotiation (not recommended; see CVE-2009-3555)
+  - `EnableDiags` — log verbose TLS diagnostics to `TLSLog` (debugging only)
+  - `ExportCertData` — export certificate details as environment variables
+  - `StdEnvVars` — export standard TLS info as environment variables (`TLS_PROTOCOL`, `TLS_CIPHER`, etc.)
+  - `UseImplicitSSL` — treat all connections as implicit FTPS (no `AUTH TLS` command required)
+  - `AllowWeakDH` — allow Diffie-Hellman groups smaller than 1024 bits (not recommended)
+  - `IgnoreSNI` — disable SNI-based virtual host matching
+</ParamField>
+
+```apacheconf
+# Common production setting for compatibility with clients like curl
+TLSOptions NoSessionReuseRequired StdEnvVars
+```
+
+<Warning>
+Do not use `AllowClientRenegotiations` unless required by specific clients. It re-enables a known TLS vulnerability.
+</Warning>
+
+---
+
+### TLSStaplingCache
+
+Configures an external OCSP response cache for OCSP stapling. Automatically enables OCSP stapling when set. Requires a cache backend module such as `mod_tls_shmcache`, `mod_tls_fscache`, or `mod_tls_memcache`.
+
+<ParamField path="TLSStaplingCache" type="type:/info" default="none">
+  Cache type and connection info. For example: `shm:/file=/run/proftpd/ocsp_cache.bin`. Available since ProFTPD 1.3.6rc2.
+</ParamField>
+
+```apacheconf
+<IfModule mod_tls_shmcache.c>
+  TLSStaplingCache shm:/file=/run/proftpd/ocsp_cache.bin
+</IfModule>
+```
+
+---
+
+### TLSStaplingTimeout
+
+Sets the timeout in seconds for OCSP responder queries during stapling. Default is 10 seconds.
+
+<ParamField path="TLSStaplingTimeout" type="seconds" default="10">
+  Maximum seconds to wait for an OCSP response.
+</ParamField>
+
+```apacheconf
+TLSStaplingTimeout 10
+```
+
+---
+
+### TLSTimeoutHandshake
+
+Sets the maximum number of seconds allowed for completing a TLS handshake. A value of `0` means no timeout. Default is 300 seconds.
+
+<ParamField path="TLSTimeoutHandshake" type="seconds" default="300">
+  Handshake timeout in seconds.
+</ParamField>
+
+```apacheconf
+TLSTimeoutHandshake 30
+```
+
+---
+
+### TLSPassPhraseProvider
+
+Path to an external program that supplies passphrases for encrypted private key files, avoiding interactive prompts at startup. The program receives `servername:port` and key type on stdin and must print the passphrase to stdout.
+
+<ParamField path="TLSPassPhraseProvider" type="path" default="none">
+  Absolute path to the passphrase provider script or binary. Available since ProFTPD 1.3.1rc1. Only valid in the server config context.
+</ParamField>
+
+```apacheconf
+TLSPassPhraseProvider /etc/proftpd/tls/get-passphrase.sh
+```
+
+---
+
+## Complete example
+
+```apacheconf
+<IfModule mod_tls.c>
+  TLSEngine                  on
+  TLSLog                     /var/log/proftpd/tls.log
+  TLSProtocol                TLSv1.2 TLSv1.3
+
+  # Server certificate and key
+  TLSRSACertificateFile      /etc/proftpd/tls/server.crt
+  TLSRSACertificateKeyFile   /etc/proftpd/tls/server.key
+
+  # EC certificate for modern clients (optional but recommended)
+  TLSECCertificateFile       /etc/proftpd/tls/server-ec.crt
+  TLSECCertificateKeyFile    /etc/proftpd/tls/server-ec.key
+
+  # CA bundle for client verification (if needed)
+  TLSCACertificateFile       /etc/proftpd/tls/ca-bundle.pem
+
+  # Require TLS on control and data channels
+  TLSRequired                on
+
+  # Client certificate verification (optional)
+  TLSVerifyClient            optional
+
+  # Cipher suite configuration
+  TLSCipherSuite             TLSv1.2 HIGH:!aNULL:!MD5
+  TLSCipherSuite             TLSv1.3 TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256
+
+  # Compatibility: allow clients that do not reuse the SSL session for data
+  TLSOptions                 NoSessionReuseRequired StdEnvVars
+
+  # Handshake timeout
+  TLSTimeoutHandshake        30
+
+  # OCSP stapling (requires mod_tls_shmcache or similar)
+  # TLSStaplingCache         shm:/file=/run/proftpd/ocsp_cache.bin
+  # TLSStaplingTimeout       10
+</IfModule>
+```
+
+<Tip>
+Verify your TLS configuration with `openssl s_client -connect your-server:21 -starttls ftp` before deploying to production.
+</Tip>

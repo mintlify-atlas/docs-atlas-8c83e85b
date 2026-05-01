@@ -1,0 +1,169 @@
+---
+title: "Configuring virtual FTP servers"
+description: "Host multiple FTP services on one machine using ProFTPD VirtualHost blocks. Learn IP-based and name-based vhosts, Global context, and DefaultServer."
+keywords: ["VirtualHost", "virtual hosts", "vhost", "Global", "DefaultServer", "SocketBindTight", "ServerAlias", "HOST command", "RFC 7151"]
+---
+
+A virtual server (or *vhost*) lets a single ProFTPD process serve multiple distinct FTP services, each appearing to clients as an independent server. This is useful when a machine has multiple IP addresses, or when you want to provide separate FTP environments for different teams, customers, or domains from one host.
+
+## How ProFTPD matches virtual hosts
+
+When a client connects, ProFTPD searches its list of configured vhosts for one whose IP address matches the address the client contacted. If a match is found, that vhost's configuration handles the session. If no match is found, ProFTPD falls back to the vhost marked with `DefaultServer on`. Without a `DefaultServer`, unmatched clients receive: `no server available to service your request`.
+
+## Defining a virtual host
+
+Wrap per-vhost directives in a `<VirtualHost>` block:
+
+```apacheconf
+<VirtualHost 192.168.1.10>
+  ServerName "Internal FTP"
+  Port 21
+  DefaultRoot ~
+</VirtualHost>
+```
+
+You can also use a DNS name — ProFTPD resolves it to an IP address at startup:
+
+```apacheconf
+<VirtualHost ftp.example.com>
+  ServerName "Example FTP"
+  Port 21
+</VirtualHost>
+```
+
+When a DNS name is used, ProFTPD automatically creates a `ServerAlias` entry for that name, enabling name-based matching via the `HOST` command (RFC 7151) for clients that support it.
+
+## IP-based virtual hosts
+
+The standard approach is to bind each vhost to a different IP address. Each `<VirtualHost>` block listens on port 21 of its assigned address:
+
+```apacheconf
+<VirtualHost 10.0.0.1>
+  ServerName     "Sales FTP"
+  DefaultRoot    /ftp/sales
+  MaxClients     20
+</VirtualHost>
+
+<VirtualHost 10.0.0.2>
+  ServerName     "Engineering FTP"
+  DefaultRoot    /ftp/engineering
+  MaxClients     50
+</VirtualHost>
+```
+
+A single `<VirtualHost>` can also listen on multiple addresses simultaneously:
+
+```apacheconf
+<VirtualHost 10.0.0.3 10.0.0.4>
+  ServerName "Shared FTP"
+</VirtualHost>
+```
+
+## Name-based virtual hosts
+
+[RFC 7151](https://datatracker.ietf.org/doc/html/rfc7151) defined the FTP `HOST` command, analogous to HTTP's `Host` header. ProFTPD supports name-based virtual hosts when clients send this command. Multiple vhosts can share the same IP address and port if they are differentiated by name:
+
+```apacheconf
+<VirtualHost ftp.alpha.com>
+  ServerName "Alpha FTP"
+</VirtualHost>
+
+<VirtualHost ftp.beta.com>
+  ServerName "Beta FTP"
+</VirtualHost>
+```
+
+<Warning>
+Name-based virtual hosting only works with FTP clients that send the `HOST` command. Clients that do not send `HOST` will be matched by IP address only — if multiple vhosts share an IP and port, ProFTPD cannot distinguish between them for those clients.
+</Warning>
+
+To serve multiple DNS names on a single vhost, use `ServerAlias`:
+
+```apacheconf
+<VirtualHost ftp.example.com>
+  ServerAlias ftp.example.org ftp2.example.com
+  ServerName  "Example FTP"
+</VirtualHost>
+```
+
+## Shared settings with `<Global>`
+
+The `<Global>` context applies its directives to every server — the default server config and all `<VirtualHost>` sections. It avoids repeating identical settings across many vhosts:
+
+```apacheconf
+<Global>
+  Umask          022
+  AllowOverwrite on
+  DefaultRoot    ~
+
+  <Limit SITE_CHMOD>
+    DenyAll
+  </Limit>
+</Global>
+```
+
+Any directive of the same name inside a `<VirtualHost>` or the server config context overrides the `<Global>` value for that specific server.
+
+## DefaultServer
+
+Mark one server context as the fallback for connections that do not match any configured address:
+
+```apacheconf
+<VirtualHost 10.0.0.1>
+  DefaultServer on
+  ServerName    "Default FTP"
+</VirtualHost>
+```
+
+`DefaultServer` can be placed in the top-level server config or inside a `<VirtualHost>` block. Setting `Port 0` in the server config effectively disables it, letting a `<VirtualHost>` act as the sole default:
+
+```apacheconf
+# Disable the implicit server config context
+Port 0
+
+<VirtualHost 10.0.0.5>
+  DefaultServer on
+  ServerName    "Primary FTP"
+  Port          21
+</VirtualHost>
+```
+
+## SocketBindTight
+
+By default, ProFTPD listens on all network interfaces (all addresses on port 21) for incoming connections, then routes each connection to the correct vhost. If you want it to bind only to the addresses explicitly configured:
+
+```apacheconf
+SocketBindTight on
+```
+
+This prevents the daemon from accepting connections on addresses that have no matching vhost configuration.
+
+## Per-vhost authentication and root directories
+
+Each vhost can use independent authentication files and chroot paths, making it straightforward to host fully isolated FTP environments on one machine:
+
+```apacheconf
+<Global>
+  RequireValidShell no
+</Global>
+
+<VirtualHost ftp.clienta.com>
+  ServerName       "Client A FTP"
+  DefaultRoot      /ftp/clienta
+  AuthUserFile     /etc/proftpd/clienta.passwd
+  AuthGroupFile    /etc/proftpd/clienta.group
+  MaxClients       10
+</VirtualHost>
+
+<VirtualHost ftp.clientb.com>
+  ServerName       "Client B FTP"
+  DefaultRoot      /ftp/clientb
+  AuthUserFile     /etc/proftpd/clientb.passwd
+  AuthGroupFile    /etc/proftpd/clientb.group
+  MaxClients       25
+</VirtualHost>
+```
+
+<Note>
+If you configure multiple `<VirtualHost>` sections using DNS names, and the resolved IP matches the default server's IP, you will see a warning: `Virtual Server address/port already in use by Main Server`. Fix this by setting `Port 0` in the top-level server config or using `DefaultAddress` to point the server config to a different address.
+</Note>

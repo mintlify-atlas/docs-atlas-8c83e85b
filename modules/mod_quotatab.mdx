@@ -1,0 +1,276 @@
+---
+title: "mod_quotatab: disk quota enforcement"
+description: "Configure mod_quotatab directives to set and enforce per-user, per-group, and per-class upload and download byte and file count quotas."
+keywords: ["proftpd quotas", "mod_quotatab", "QuotaEngine", "QuotaLimitTable", "QuotaTallyTable", "ftp disk quota", "ftpquota"]
+---
+
+`mod_quotatab` imposes byte- and file-based quotas on FTP accounts. Unlike OS-level filesystem quotas, it operates at the application layer, making it compatible with virtual users who share a system UID. Quotas are tracked in two tables: a **limit table** that defines maximums per name, and a **tally table** that records current usage. A backend submodule (file, SQL, or LDAP) provides the actual storage.
+
+<Note>
+`mod_quotatab` is a contrib module and is not compiled by default. Build it with `--with-modules=mod_quotatab` alongside the backend submodule you want to use, such as `mod_quotatab_file` or `mod_quotatab_sql`.
+</Note>
+
+## How quota tables work
+
+`mod_quotatab` separates quota data into two distinct tables.
+
+| Table | Purpose |
+|---|---|
+| **Limit table** | Defines the maximum allowed bytes and files for each name/type entry |
+| **Tally table** | Tracks current accumulated bytes and files for each entry |
+
+Each entry in both tables is identified by a **name** and a **quota type**:
+
+| Quota type | Applies to |
+|---|---|
+| `user` | A specific authenticated username |
+| `group` | Members of a specific Unix group |
+| `class` | Connections that match a `Class` block |
+| `all` | All sessions not matched by a more specific type |
+
+When a user connects, `mod_quotatab` searches for an applicable limit in this order: user → group → class → all. The first match wins; multiple quota types are not combined.
+
+## Key directives
+
+### QuotaEngine
+
+Enables or disables quota enforcement for the server. Setting this to `off` deactivates the module without removing your configuration.
+
+```apacheconf
+QuotaEngine on
+```
+
+### QuotaLog
+
+Path to a dedicated log file for quota activity. Useful for diagnosing enforcement problems and auditing transfers against limits.
+
+```apacheconf
+QuotaLog /var/log/proftpd/quota.log
+```
+
+Use `"none"` to suppress logging when overriding a `<Global>` setting:
+
+```apacheconf
+QuotaLog none
+```
+
+### QuotaLimitTable
+
+Specifies the source and path for the limit table. The format is `source-type:source-info`, where the source type is provided by a backend submodule.
+
+```apacheconf
+# File backend (mod_quotatab_file)
+QuotaLimitTable file:/etc/proftpd/ftpquota.limittab
+
+# SQL backend (mod_quotatab_sql)
+QuotaLimitTable sql:/get-quota-limit
+```
+
+This directive is required for `mod_quotatab` to function.
+
+### QuotaTallyTable
+
+Specifies the source and path for the tally table. Syntax mirrors `QuotaLimitTable`.
+
+```apacheconf
+# File backend
+QuotaTallyTable file:/etc/proftpd/ftpquota.tallytab
+
+# SQL backend — three named queries: read, update, insert
+QuotaTallyTable sql:/get-quota-tally/update-quota-tally/insert-quota-tally
+```
+
+This directive is also required.
+
+### Quota limits: bytes and files
+
+Each limit table entry can constrain up to six independent counters:
+
+| Counter | Tracks |
+|---|---|
+| `bytes_in` | Bytes uploaded to the server |
+| `bytes_out` | Bytes downloaded from the server |
+| `bytes_xfer` | Total bytes transferred (upload + download) |
+| `files_in` | Number of files uploaded |
+| `files_out` | Number of files downloaded |
+| `files_xfer` | Total files transferred |
+
+A value of `0` means unlimited. Byte limits can be **hard** (transfer is blocked once the limit is reached) or **soft** (a warning is issued but the transfer proceeds).
+
+### QuotaDisplayUnits
+
+Controls how byte values are presented to users. Does not affect how limits are stored — only the display format.
+
+| Value | Display |
+|---|---|
+| `"b"` | Bytes |
+| `"Kb"` | Kilobytes |
+| `"Mb"` | Megabytes |
+| `"Gb"` | Gigabytes |
+
+```apacheconf
+QuotaDisplayUnits Mb
+```
+
+### QuotaShowQuotas
+
+Controls whether users can query their quota status with the `SITE QUOTA` FTP command. Enabled by default.
+
+```apacheconf
+# Disable to prevent clients from seeing quota information
+QuotaShowQuotas off
+```
+
+When enabled, a user can run `quote SITE QUOTA` in their FTP client to see their current usage against their configured limits.
+
+### QuotaDefault
+
+Defines a fallback quota applied when no limit entry exists for the current user in the limit table. Available since ProFTPD 1.3.5rc1.
+
+```apacheconf
+# Syntax: QuotaDefault quota-type per-session limit-type bytes-in bytes-out bytes-xfer files-in files-out files-xfer
+# A 1 GB upload limit, all other limits unlimited
+QuotaDefault user false hard 1073741824 0 0 0 0 0
+```
+
+### QuotaLock
+
+Path to a lock file used for synchronizing tally updates. Recommended when using the SQL backend.
+
+```apacheconf
+QuotaLock /var/lock/proftpd.quotatab.lock
+```
+
+<Warning>
+Do not place the lock file on an NFS or other network filesystem. Lock semantics over NFS are unreliable and will cause quota tally corruption under concurrent sessions.
+</Warning>
+
+## Backend submodules
+
+`mod_quotatab` delegates storage to one of several backend modules:
+
+<AccordionGroup>
+  <Accordion title="mod_quotatab_file — flat file storage">
+    Stores limit and tally tables as binary files on disk. Simplest to set up; no external dependencies.
+
+    Build with:
+
+    ```bash
+    ./configure --with-modules=mod_quotatab:mod_quotatab_file
+    ```
+
+    Configure with:
+
+    ```apacheconf
+    QuotaLimitTable file:/etc/proftpd/ftpquota.limittab
+    QuotaTallyTable file:/etc/proftpd/ftpquota.tallytab
+    ```
+
+    Use the `ftpquota` utility to create and manage the binary table files.
+  </Accordion>
+
+  <Accordion title="mod_quotatab_sql — SQL database storage">
+    Stores quota data in an SQL database via `mod_sql`. Suitable for large deployments with many users.
+
+    Build with:
+
+    ```bash
+    ./configure --with-modules=mod_quotatab:mod_quotatab_sql:mod_sql:mod_sql_mysql
+    ```
+
+    Requires three SQL named queries: a `SELECT` for reading tally, an `UPDATE` for incrementing, and an `INSERT` for creating new tally rows.
+
+    ```apacheconf
+    SQLNamedQuery get-quota-limit   SELECT "* FROM quotalimits WHERE name='%{0}' AND quota_type='%{1}'"
+    SQLNamedQuery get-quota-tally   SELECT "* FROM quotatallies WHERE name='%{0}' AND quota_type='%{1}'"
+    SQLNamedQuery update-quota-tally UPDATE "bytes_in_used=bytes_in_used+%{0}, bytes_out_used=bytes_out_used+%{1}, bytes_xfer_used=bytes_xfer_used+%{2}, files_in_used=files_in_used+%{3}, files_out_used=files_out_used+%{4}, files_xfer_used=files_xfer_used+%{5} WHERE name='%{6}' AND quota_type='%{7}'" quotatallies
+    SQLNamedQuery insert-quota-tally INSERT "%{0},%{1},%{2},%{3},%{4},%{5},%{6},%{7}" quotatallies
+
+    QuotaLimitTable sql:/get-quota-limit
+    QuotaTallyTable sql:/get-quota-tally/update-quota-tally/insert-quota-tally
+    ```
+  </Accordion>
+
+  <Accordion title="mod_quotatab_ldap — LDAP limit tables">
+    Reads quota limits from an LDAP directory. Supports limit tables only; tally data must use a different backend.
+
+    Build with:
+
+    ```bash
+    ./configure --with-modules=mod_quotatab:mod_quotatab_ldap:mod_ldap
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Managing quota tables with ftpquota
+
+The `ftpquota` Perl script, included in the ProFTPD `contrib/` directory, creates and manages binary quota table files for `mod_quotatab_file`.
+
+<Steps>
+  <Step title="Create the limit table">
+    ```bash
+    ftpquota --create-table --type=limit --table-path=/etc/proftpd/ftpquota.limittab
+    ```
+  </Step>
+  <Step title="Create the tally table">
+    ```bash
+    ftpquota --create-table --type=tally --table-path=/etc/proftpd/ftpquota.tallytab
+    ```
+  </Step>
+  <Step title="Add a quota record">
+    Add a 1 GB upload limit for user `alice`:
+
+    ```bash
+    ftpquota --add-record \
+      --type=limit \
+      --table-path=/etc/proftpd/ftpquota.limittab \
+      --name=alice \
+      --quota-type=user \
+      --bytes-upload=1073741824
+    ```
+  </Step>
+  <Step title="Verify the record">
+    ```bash
+    ftpquota --show-records --type=limit --table-path=/etc/proftpd/ftpquota.limittab
+    ```
+  </Step>
+</Steps>
+
+## Example: 1 GB upload quota per user
+
+The following configuration enforces a 1 GB upload quota for each user using flat file tables. Place this inside a `<IfModule mod_quotatab.c>` block so the directives are silently ignored if the module is not loaded.
+
+```apacheconf
+<IfModule mod_quotatab.c>
+  QuotaEngine on
+  QuotaLog /var/log/proftpd/quota.log
+  QuotaDisplayUnits Mb
+  QuotaShowQuotas on
+
+  <IfModule mod_quotatab_file.c>
+    QuotaLimitTable file:/etc/proftpd/ftpquota.limittab
+    QuotaTallyTable file:/etc/proftpd/ftpquota.tallytab
+  </IfModule>
+</IfModule>
+```
+
+Then add per-user records with `ftpquota`:
+
+```bash
+# 1 GB upload limit for user alice; all other limits unlimited
+ftpquota --add-record \
+  --type=limit \
+  --name=alice \
+  --quota-type=user \
+  --bytes-upload=1073741824 \
+  --per-session=false \
+  --limit-type=hard
+```
+
+<Tip>
+The upload bytes limit (`bytes_in`) doubles as a disk space limit. Any bytes uploaded via FTP are stored on disk, so capping uploaded bytes effectively caps how much disk space a user can consume through FTP transfers.
+</Tip>
+
+<Note>
+`mod_quotatab` only tracks changes made through ProFTPD. If users add or remove files by other means (SSH, NFS mounts, etc.), their tally will drift out of sync. Use `QuotaOptions ScanOnLogin` to recalculate usage from disk on each login, at the cost of a slightly longer login time for users with large home directories.
+</Note>

@@ -1,0 +1,264 @@
+---
+title: "mod_ban: automated IP ban lists"
+description: "mod_ban reference for auto-banning ProFTPD clients on login failures and timeouts. Covers BanOnEvent, BanTable, BanMessage, and all supported event types."
+keywords: ["mod_ban", "IP ban", "brute force protection", "BanOnEvent", "BanEngine", "proftpd ban", "MaxLoginAttempts"]
+---
+
+`mod_ban` adds dynamic ban lists to ProFTPD. It can automatically ban clients (by IP address, username, or connection class) when they trigger configurable thresholds — such as too many failed logins within a time window. Bans prevent the banned party from **logging in**, but do not block TCP connections; `mod_ban` is not a firewall replacement. Ban data is held in shared memory and is lost when ProFTPD restarts.
+
+<Note>
+`mod_ban` requires the Controls API. Build ProFTPD with `--enable-ctrls --with-modules=mod_ban`. Without `--enable-ctrls`, the module will not compile.
+</Note>
+
+## Installation
+
+```bash
+./configure --enable-ctrls --with-modules=mod_ban
+make && make install
+```
+
+To build as a DSO module:
+
+```bash
+./configure --enable-ctrls --enable-dso --with-shared=mod_ban
+make && make install
+```
+
+## How banning works
+
+`mod_ban` checks whether a connecting host or class is banned **at connection time**. Banned hosts are immediately disconnected. Username bans are checked after the `USER` and `PASS` commands are processed; banned users are disconnected after sending credentials.
+
+Bans are stored in a SysV shared memory segment keyed by the `BanTable` path. The file itself remains empty — it is used only for key generation and locking.
+
+## Directives
+
+### BanEngine
+
+Enables or disables the ban engine. Disabling via `BanEngine off` is cleaner than commenting out all `mod_ban` directives, and supports per-class whitelisting via `mod_ifsession`.
+
+<ParamField path="BanEngine" type="on|off" default="off">
+  Enable the ban engine. Only valid in the server config context (not inside `<VirtualHost>`).
+</ParamField>
+
+```apacheconf
+BanEngine on
+```
+
+---
+
+### BanLog
+
+Path to the ban log file. Use `none` to disable logging entirely.
+
+<ParamField path="BanLog" type="path|none" default="none">
+  Absolute path to the ban log file. Must not be world-writable or a symbolic link.
+</ParamField>
+
+```apacheconf
+BanLog /var/log/proftpd/ban.log
+```
+
+---
+
+### BanTable
+
+Path to the file used to key the shared memory segment. **Required** for `mod_ban` to function. Must be an absolute path and should not reside on an NFS-mounted partition.
+
+<ParamField path="BanTable" type="path" default="none">
+  Absolute path used for shared memory identification and locking. The file itself is not written to by `mod_ban`.
+</ParamField>
+
+```apacheconf
+BanTable /var/db/proftpd/ban.tab
+```
+
+---
+
+### BanOnEvent
+
+Defines an automatic-ban rule that fires when a specific event occurs. When the event reaches the configured frequency within the time window, the offending client is banned for the specified duration.
+
+<ParamField path="BanOnEvent" type="event N/hh:mm:ss hh:mm:ss [message]" default="none">
+  - `event` — the name of the trigger event (see table below)
+  - `N/hh:mm:ss` — ban after `N` occurrences within the time window `hh:mm:ss`
+  - `hh:mm:ss` — how long the automatic ban lasts
+  - `message` — optional message sent to the banned client (overrides `BanMessage`)
+</ParamField>
+
+**Supported events and their ban targets:**
+
+| Event | Bans |
+|---|---|
+| `MaxLoginAttempts` | Host |
+| `MaxLoginAttemptsFromUser` | User@Host |
+| `BadProtocol` | Host |
+| `TimeoutLogin` | Host |
+| `TimeoutIdle` | Host |
+| `TimeoutNoTransfer` | Host |
+| `TLSHandshake` | Host |
+| `AnonRejectPasswords` | Host |
+| `EmptyPassword` | Host |
+| `RootLogin` | Host |
+| `ClientConnectRate` | Host |
+| `MaxCommandRate` | Host |
+| `MaxClientsPerHost` | Host |
+| `MaxConnectionsPerHost` | Host |
+| `MaxClientsPerClass` | Class |
+| `MaxClientsPerUser` | User |
+| `MaxHostsPerUser` | User |
+| `UnhandledCommand` | Host |
+
+```apacheconf
+# Ban after 3 MaxLoginAttempts events within 5 minutes; ban lasts 1 hour
+BanOnEvent MaxLoginAttempts 3/00:05:00 01:00:00
+
+# Ban clients connecting too rapidly (more than 5 times per minute)
+BanOnEvent ClientConnectRate 5/00:01:00 04:00:00 "Too many connections"
+
+# Ban hosts that trigger a TLS handshake failure 2 times in 10 minutes
+BanOnEvent TLSHandshake 2/00:10:00 06:00:00
+```
+
+<Warning>
+`MaxLoginAttempts` counts failed login attempts **within a single connection**, not across connections. For cross-connection brute-force protection, set `MaxLoginAttempts 1` so each bad connection counts as one event. See the usage example below.
+</Warning>
+
+---
+
+### BanMessage
+
+Default message sent to clients that have been banned. Applies to all bans unless a per-event message is configured in `BanOnEvent`.
+
+<ParamField path="BanMessage" type="message" default="none">
+  Message string. Supports `%a` (client IP), `%c` (class), `%u` (username).
+</ParamField>
+
+```apacheconf
+BanMessage "Host %a has been banned due to repeated violations"
+```
+
+---
+
+### BanControlsACLs
+
+Configures which users or groups can use the `ban` and `permit` `ftpdctl` control actions. The default is to deny everyone.
+
+<ParamField path="BanControlsACLs" type="actions allow|deny user|group list" default="deny all">
+  - `actions` — `all`, `ban`, or `permit`
+  - `allow|deny` — whether to grant or restrict access
+  - `user|group` — whether the list is usernames or group names
+  - `list` — comma-separated list of user or group names
+</ParamField>
+
+```apacheconf
+# Allow only user ftpadmin to manually ban and permit clients
+BanControlsACLs all allow user ftpadmin
+```
+
+---
+
+### BanOptions
+
+Configures optional behavior flags for `mod_ban`. Available since ProFTPD 1.3.7rc4.
+
+<ParamField path="BanOptions" type="option..." default="none">
+  - `MatchAnyServer` — make ban entries valid across all `<VirtualHost>` sections, not just the one that created them
+</ParamField>
+
+```apacheconf
+BanOptions MatchAnyServer
+```
+
+---
+
+### BanCache
+
+Configures a distributed cache backend for sharing ban entries across multiple processes or servers. Requires compile-time support for the chosen driver.
+
+<ParamField path="BanCache" type="driver" default="none">
+  Supported drivers: `memcache`, `redis`. Available since ProFTPD 1.3.4rc2.
+</ParamField>
+
+```apacheconf
+BanCache redis
+```
+
+---
+
+## Control actions
+
+With `mod_ban` loaded, the `ftpdctl` utility provides two control actions:
+
+**Ban a host, user, or class manually:**
+```bash
+ftpdctl ban host 192.0.2.100
+ftpdctl ban user badactor
+ftpdctl ban class anonftp
+
+# Ban only for a specific virtual host (IP:port)
+ftpdctl ban host -s 203.0.113.1#21 192.0.2.100
+```
+
+**View current bans:**
+```bash
+ftpdctl ban info        # List banned hosts
+ftpdctl ban info -v     # Include reason and expiration
+ftpdctl ban info -e     # Show event rule state
+```
+
+**Remove a ban:**
+```bash
+ftpdctl permit host 192.0.2.100
+ftpdctl permit user badactor
+```
+
+---
+
+## Usage example
+
+The following is a complete `mod_ban` configuration that bans hosts which reach the `MaxLoginAttempts` limit more than twice within 10 minutes, keeping the ban for one hour:
+
+```apacheconf
+# Lower MaxLoginAttempts so each failed connection counts as one event
+MaxLoginAttempts 1
+
+<IfModule mod_ban.c>
+  BanEngine on
+  BanLog    /var/log/proftpd/ban.log
+  BanTable  /var/db/proftpd/ban.tab
+
+  # Ban after 3 failed login connections within 5 minutes for 1 hour
+  BanOnEvent MaxLoginAttempts 3/00:05:00 01:00:00
+
+  # Also ban clients that try to login as root
+  BanOnEvent RootLogin 2/00:10:00 06:00:00
+
+  # Default message to banned clients
+  BanMessage "Your host %a has been temporarily blocked"
+
+  # Allow the FTP admin to manage bans manually
+  BanControlsACLs all allow user ftpadmin
+</IfModule>
+```
+
+## Whitelisting clients
+
+Use `mod_ifsession` together with connection classes to exclude trusted hosts from banning:
+
+```apacheconf
+<Class trusted>
+  From 10.0.0.0/8 192.168.0.0/16
+</Class>
+
+<IfClass trusted>
+  BanEngine off
+</IfClass>
+
+<IfClass !trusted>
+  BanEngine on
+</IfClass>
+```
+
+<Warning>
+When using DSO modules, load `mod_ban` **before** `mod_ifsession` in your configuration. Otherwise the whitelist may not be applied correctly.
+</Warning>

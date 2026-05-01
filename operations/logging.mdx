@@ -1,0 +1,267 @@
+---
+title: "ProFTPD logging configuration guide"
+description: "Configure ProFTPD logging with SystemLog, TransferLog, and ExtendedLog using custom LogFormat patterns for fine-grained server activity records."
+keywords: ["proftpd logging", "SystemLog", "TransferLog", "ExtendedLog", "LogFormat", "xferlog", "syslog", "proftpd.conf"]
+---
+
+ProFTPD provides several complementary logging mechanisms — from system-level syslog messages to detailed per-transfer records and fully custom log formats. Choosing the right combination depends on your auditing requirements, log-processing pipelines, and how much disk space you can afford.
+
+## Security considerations
+
+<Warning>
+Anyone who can write to the directory where ProFTPD writes log files can potentially gain access to the UID under which the server started, which is normally `root`. Never grant write access to log directories to untrusted users.
+
+ProFTPD refuses to write logs to world-writable directories. If a configured log file is not appearing, check for warnings about world-writable directories in the server output.
+</Warning>
+
+By default, ProFTPD also warns when a log path is a symlink and will not follow it. You can change this with the `AllowLogSymlinks` directive, but doing so opens the server to symlink attacks:
+
+```apacheconf
+# Allow only when you have a specific, controlled reason to do so
+AllowLogSymlinks on
+```
+
+Log files may contain data supplied directly by clients, including control characters. Always sanitize raw log entries before passing them to other tools.
+
+## Three main log types
+
+ProFTPD generates three distinct categories of log files.
+
+<AccordionGroup>
+  <Accordion title="SystemLog — server events and errors">
+    `SystemLog` directs all server messages to a single file instead of syslog. There is only one `SystemLog` per daemon instance.
+
+    ```apacheconf
+    SystemLog /var/log/proftpd/proftpd.log
+    ```
+
+    Use `ServerLog` for a similar per-virtual-host file:
+
+    ```apacheconf
+    ServerLog /var/log/proftpd/server.log
+    ```
+
+    The `DebugLevel` directive controls verbosity only when logging to a `SystemLog` file. It has no effect on syslog-based logging.
+
+    ```apacheconf
+    # Log debug messages up to level 5 (range: 0–10)
+    DebugLevel 5
+    ```
+  </Accordion>
+
+  <Accordion title="TransferLog — file transfer records">
+    `TransferLog` records every file transfer in the WU-FTP compatible `xferlog(5)` format:
+
+    ```apacheconf
+    TransferLog /var/log/proftpd/xferlog
+    ```
+
+    Each entry is a single space-delimited line. See the [xferlog format reference](#xferlog-format-reference) below for the full field list.
+  </Accordion>
+
+  <Accordion title="ExtendedLog — custom format logs">
+    `ExtendedLog` lets you define one or more log files with a custom format and an optional filter for which command classes to record:
+
+    ```apacheconf
+    LogFormat custom "%t %u %h %f %b %T %{transfer-status}"
+    ExtendedLog /var/log/proftpd/extended.log ALL custom
+    ```
+
+    Multiple `ExtendedLog` directives can coexist, each with a different format or class filter.
+  </Accordion>
+</AccordionGroup>
+
+## Unix syslog logging
+
+By default, ProFTPD logs via `syslog(3)` using the `daemon` facility (and `auth` for authentication events) at these levels: `err`, `notice`, `warn`, `info`, and `debug`.
+
+Fine-tune syslog behavior with:
+
+```apacheconf
+# Use the local7 facility instead of daemon
+SyslogFacility LOCAL7
+
+# Suppress messages below the warning level
+SyslogLevel warn
+```
+
+When logging to a file via `SystemLog`, `SyslogFacility` has no effect. `SyslogLevel` applies to file-based logging starting in ProFTPD 1.3.4.
+
+## LogFormat directive
+
+`LogFormat` defines a named format string for use with `ExtendedLog`. The default built-in format produces Common Log Format output:
+
+```apacheconf
+LogFormat default "%h %l %u %t \"%r\" %s %b"
+```
+
+Define your own named formats:
+
+```apacheconf
+LogFormat detailed "%t %u %h %f %b %T %{transfer-status} %{protocol}"
+LogFormat auth_only "%t %u %h \"%r\" %s"
+```
+
+### LogFormat variables
+
+| Variable | Value |
+|---|---|
+| `%u` | Authenticated local username |
+| `%h` | Remote client DNS name |
+| `%a` | Remote client IP address |
+| `%f` | Absolute path of the file stored or retrieved |
+| `%F` | Filename as the client sees it |
+| `%b` | Bytes sent for this command |
+| `%T` | Time taken to transfer the file, in seconds |
+| `%t` | Current local time |
+| `%{iso8601}` | ISO 8601 timestamp, e.g. `2013-01-30 20:14:05,670` |
+| `%r` | Full command received from client |
+| `%s` | Numeric FTP response code |
+| `%S` | Response message sent to client |
+| `%m` | Command name, e.g. `RETR` |
+| `%g` | Primary group of authenticated user |
+| `%p` | Local port |
+| `%P` | Server process ID |
+| `%H` | Local IP address of the vhost handling the session |
+| `%L` | Local IP address contacted by the client |
+| `%{protocol}` | Current protocol: `ftp`, `ftps`, `ssh2`, `sftp`, `scp` |
+| `%{transfer-status}` | `success`, `failed`, `cancelled`, `timeout`, or `-` |
+| `%{transfer-speed}` | Transfer speed in KB/s |
+| `%{transfer-type}` | `binary` or `ASCII` |
+| `%E` | End-of-session reason |
+| `%R` | Response time in milliseconds |
+| `%I` | Total raw bytes read from network |
+| `%O` | Total raw bytes written to network |
+
+Use `%%` to insert a literal percent character.
+
+## ExtendedLog command classes
+
+The second argument to `ExtendedLog` is a comma-separated list of command classes (no whitespace). If omitted, all commands are logged.
+
+| Class | Commands logged |
+|---|---|
+| `ALL` | All commands except `EXIT` (default) |
+| `NONE` | No commands |
+| `AUTH` | `ACCT`, `PASS`, `REIN`, `USER` |
+| `DIRS` | `CDUP`, `CWD`, `LIST`, `MKD`, `MLSD`, `NLST`, `RMD`, and related |
+| `READ` | `RETR` (downloads) |
+| `WRITE` | `APPE`, `MKD`, `RMD`, `RNFR`, `RNTO`, `STOR`, `STOU`, and related |
+| `MISC` | `ABOR`, `PASV`, `PORT`, `OPTS`, `SITE`, `TYPE`, and related |
+| `SEC` | RFC 2228 security commands: `AUTH`, `CCC`, `PBSZ`, `PROT`; also SSH key exchange |
+| `EXIT` | Logged once at session end (not part of `ALL`) |
+| `SSH` | SSH session commands |
+| `SFTP` | SFTP subsystem commands |
+
+Example — log only reads and writes using a custom format:
+
+```apacheconf
+LogFormat transfers "%t %u %f %b %T %{transfer-status}"
+ExtendedLog /var/log/proftpd/transfers.log READ,WRITE transfers
+```
+
+Example — log to syslog at the `notice` level:
+
+```apacheconf
+LogFormat xfer "%h %l %u %t \"%r\" %s %b"
+ExtendedLog syslog:notice ALL xfer
+```
+
+## xferlog format reference
+
+Each line in a `TransferLog` or `xferlog(5)` file contains these space-delimited fields in order:
+
+| Field | Example | Description |
+|---|---|---|
+| `current-time` | `Mon Jan 20 14:32:01 2025` | Local time at transfer completion |
+| `transfer-time` | `2` | Total transfer time in seconds |
+| `remote-host` | `client.example.com` | Client DNS name or IP address |
+| `file-size` | `153600` | Bytes transferred |
+| `filename` | `/home/alice/report.pdf` | Full path of the transferred file |
+| `transfer-type` | `b` | `a` (ASCII) or `b` (binary) |
+| `special-action-flag` | `_` | `C` compressed, `U` uncompressed, `T` tarred, `_` none |
+| `direction` | `o` | `o` outgoing/download, `i` incoming/upload, `d` deleted |
+| `access-mode` | `r` | `a` anonymous, `g` guest, `r` real user |
+| `username` | `alice` | Authenticated username |
+| `service-name` | `ftp` | `ftp`, `sftp`, `scp`, etc. |
+| `authentication-method` | `0` | `0` none, `1` RFC 1413 identd |
+| `authenticated-user-id` | `*` | RFC 1413 user, or `*` |
+| `completion-status` | `c` | `c` complete, `i` incomplete |
+
+<Note>
+The `authentication-method` and `authenticated-user-id` fields are archaic holdovers from the WU-FTP era when RFC 1413 identd was common. In modern ProFTPD deployments, these are almost always `0` and `*`. Similarly, the `special-action-flag` is almost always `_` — the compression flags referred to the old Unix `compress` program.
+</Note>
+
+## Disabling logging selectively
+
+To suppress all logging for specific clients, combine [classes](/configuration/limits-and-acls) with `mod_ifsession`:
+
+```apacheconf
+<Class invisible>
+  From 192.168.1.100
+</Class>
+
+<IfClass invisible>
+  SystemLog none
+  TransferLog none
+  ExtendedLog /var/log/proftpd/extended.log NONE
+</IfClass>
+```
+
+To disable logging entirely (for example, on a minimal embedded system):
+
+```apacheconf
+SystemLog none
+TransferLog none
+WtmpLog off
+```
+
+## Log rotation
+
+On a busy server, log files grow quickly. Rotation requires care because ProFTPD holds files open for active sessions.
+
+<Steps>
+  <Step title="Move or delete the old log files">
+    Rename or remove the existing log files using your standard rotation tool (e.g. `logrotate`).
+  </Step>
+  <Step title="Send SIGHUP to the master process">
+    ProFTPD re-reads its configuration and re-opens all log files when it receives `SIGHUP`:
+
+    ```bash
+    kill -HUP $(cat /var/run/proftpd.pid)
+    ```
+
+    Only newly forked session processes will write to the new log files. Existing sessions continue writing to the old files until those sessions end.
+  </Step>
+  <Step title="Use copytruncate with logrotate">
+    Because chrooted sessions cannot re-open log paths outside the chroot after a SIGHUP, use `logrotate` with `copytruncate` and `delaycompress` to handle in-flight sessions gracefully:
+
+    ```
+    /var/log/proftpd/*.log {
+        daily
+        rotate 14
+        compress
+        delaycompress
+        copytruncate
+        missingok
+        notifempty
+    }
+    ```
+  </Step>
+</Steps>
+
+### FIFO-based log rotation
+
+ProFTPD can write log files to named pipes (FIFOs), allowing a separate reader process to handle rotation without restarting the server:
+
+```bash
+mkfifo /var/log/proftpd-log.fifo
+```
+
+```apacheconf
+TransferLog /var/log/proftpd-log.fifo
+```
+
+<Tip>
+Start any FIFO reader process **before** starting ProFTPD. Since ProFTPD 1.3.3, opening a FIFO with no reader fails immediately with "No such device or address" rather than hanging indefinitely.
+</Tip>

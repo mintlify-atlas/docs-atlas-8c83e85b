@@ -1,0 +1,218 @@
+---
+title: "mod_log: logging directives reference"
+description: "Reference for mod_log directives: SystemLog, ServerLog, TransferLog, LogFormat patterns, ExtendedLog, log classes, and symlink controls."
+keywords: ["proftpd", "mod_log", "logging", "ExtendedLog", "LogFormat", "SystemLog", "TransferLog"]
+---
+
+The `mod_log` module provides ProFTPD's logging infrastructure. It is compiled by default and manages system logs, transfer logs, and custom extended logs. The `LogFormat` directive lets you define structured log patterns using a rich set of session and transfer variables, and `ExtendedLog` routes those patterns to files or syslog filtered by command class.
+
+---
+
+## Log destination directives
+
+<ParamField path="SystemLog" type="string">
+  Redirects all ProFTPD logging from `syslog` to a file at the given absolute path. Using `none` disables all logging for the daemon.
+
+  Overrides any `SyslogFacility` setting. The path must not be world-writable or a symlink (unless `AllowLogSymlinks on`).
+
+  **Context:** server config, `<Global>`
+
+  ```apacheconf
+  SystemLog /var/log/proftpd/proftpd.log
+  ```
+
+  <Note>
+  If ProFTPD is managed by `systemd` with `--nodaemon`, `SystemLog` is ignored and output goes to stdout. Change the unit file to `Type = forking` to honor `SystemLog`.
+  </Note>
+</ParamField>
+
+<ParamField path="ServerLog" type="string">
+  Like `SystemLog`, but scoped to a single virtual host. Lets each `<VirtualHost>` write to its own log file. Use `none` to disable logging for that vhost.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  <VirtualHost 192.0.2.10>
+    ServerLog /var/log/proftpd/vhost1.log
+  </VirtualHost>
+  ```
+</ParamField>
+
+<ParamField path="TransferLog" type="string">
+  Path to a wu-ftpd-style `xferlog` transfer log. Use `none` to disable transfer logging for the context.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+  ```apacheconf
+  TransferLog /var/log/proftpd/xferlog
+  ```
+</ParamField>
+
+---
+
+## Custom log formats
+
+### `LogFormat`
+
+```apacheconf
+LogFormat name format-string
+```
+
+Defines a named log format string for use with `ExtendedLog`. The `%` character introduces a variable substitution. Use `%%` for a literal percent sign.
+
+**Default format:** `"%h %l %u %t \"%r\" %s %b"` (Apache Common Log Format)
+
+**Context:** server config, `<Global>`
+
+```apacheconf
+LogFormat custom "%t %u %m %f %s %T"
+LogFormat detail "%{iso8601} %a %u %r %s %b %T"
+```
+
+#### LogFormat variables
+
+| Variable | Value |
+|---|---|
+| `%a` | Remote client IP address |
+| `%A` | Anonymous login password, or `UNKNOWN` for real logins |
+| `%b` | Bytes sent for this command |
+| `%c` | Client connection class, or `-` |
+| `%d` | Directory name (not full path) for directory commands |
+| `%D` | Full directory path for directory commands |
+| `%E` | End-of-session reason |
+| `%f` | Absolute server-side path of file stored/retrieved |
+| `%F` | Filename as the client sees it |
+| `%g` | Primary group of authenticated user |
+| `%h` | Remote client DNS name (falls back to IP if DNS fails) |
+| `%H` | Local IP address of the virtual host handling the session |
+| `%I` | Total raw bytes read from the network |
+| `%J` | Command arguments from client (e.g. `file.txt`) |
+| `%l` | Remote username from `identd`, or `UNKNOWN` |
+| `%L` | Local IP address contacted by the client |
+| `%m` | Command name (e.g. `RETR`, `STOR`) |
+| `%O` | Total raw bytes written to the network |
+| `%p` | Local port |
+| `%P` | Server process ID (PID) |
+| `%r` | Full command line received from client |
+| `%R` | Response time in milliseconds |
+| `%s` | Numeric FTP response code |
+| `%S` | Response message sent to client |
+| `%t` | Current local time (formatted) |
+| `%T` | Transfer duration in seconds |
+| `%u` | Authenticated username |
+| `%U` | `USER` name sent by the client before authentication |
+| `%v` | Local server `ServerName` |
+| `%V` | Local server DNS name |
+| `%w` | Source path for `RNFR` (rename from) |
+| `%{iso8601}` | Timestamp as `YYYY-MM-DD HH:MM:SS,mmm` |
+| `%{epoch}` | Unix epoch (seconds since 1970-01-01) |
+| `%{microsecs}` | 6-digit microsecond component of current time |
+| `%{millisecs}` | 3-digit millisecond component of current time |
+| `%{gid}` | GID of authenticated user |
+| `%{uid}` | UID of authenticated user |
+| `%{version}` | ProFTPD version string |
+| `%{protocol}` | Active protocol: `ftp`, `ftps`, `ssh2`, `sftp`, `scp` |
+| `%{basename}` | Last path component (filename only) |
+| `%{file-size}` | File size after transfer, or `-` |
+| `%{file-modified}` | `true` if file existed before upload, `false` otherwise |
+| `%{transfer-status}` | `success`, `failed`, `cancelled`, `timeout`, or `-` |
+| `%{transfer-type}` | `binary`, `ASCII`, or `-` |
+| `%{transfer-speed}` | Transfer speed in KB/s |
+| `%{transfer-millisecs}` | Transfer duration in milliseconds |
+| `%{transfer-failure}` | Reason for transfer failure, or `-` |
+| `%{transfer-port}` | Remote port used for the data connection |
+| `%{remote-port}` | Remote client port |
+| `%{NAME}e` | Value of environment variable `NAME` |
+| `%{format}t` | Time using `strftime(3)` format string |
+
+<Tip>
+Use `%{iso8601}` for structured log analysis tools. Use `%{transfer-status}` combined with the `EXIT` log class to capture a summary line per session including disconnect reasons.
+</Tip>
+
+---
+
+## Extended log files
+
+### `ExtendedLog`
+
+```apacheconf
+ExtendedLog path [cmd-classes [format-name]]
+```
+
+Writes a custom log file at `path`, optionally filtered by command classes and formatted with a named `LogFormat`. Multiple `ExtendedLog` directives can be active simultaneously.
+
+The path can use `syslog:level` (e.g. `syslog:info`) to route the log to syslog instead of a file.
+
+**Context:** server config, `<VirtualHost>`, `<Global>`, `<Anonymous>`
+
+```apacheconf
+# Log all reads and writes using the default format
+ExtendedLog /var/log/proftpd/transfers.log READ,WRITE
+
+# Log authentication events with a custom format
+LogFormat auth_fmt "%t %a %U %s"
+ExtendedLog /var/log/proftpd/auth.log AUTH auth_fmt
+
+# Capture session end reasons via syslog
+LogFormat eos "%a user=%U disconnect=%E"
+ExtendedLog syslog:info EXIT eos
+```
+
+### Log classes
+
+| Class | FTP commands |
+|---|---|
+| `ALL` | All commands except `EXIT` |
+| `NONE` | No commands |
+| `AUTH` | `ACCT`, `PASS`, `REIN`, `USER` |
+| `INFO` | `FEAT`, `HELP`, `MDTM`, `QUIT`, `PWD`, `STAT`, `SIZE`, `SYST`, `XPWD` |
+| `DIRS` | `CDUP`, `CWD`, `LIST`, `MKD`, `MLSD`, `MLST`, `NLST`, `RMD`, `XCWD`, `XCUP`, `XMKD`, `XRMD` |
+| `READ` | `RETR` |
+| `WRITE` | `APPE`, `MFF`, `MFMT`, `MKD`, `RMD`, `RNFR`, `RNTO`, `STOR`, `STOU`, `XMKD`, `XRMD` |
+| `MISC` | `ABOR`, `ALLO`, `EPRT`, `EPSV`, `MODE`, `NOOP`, `OPTS`, `PASV`, `PORT`, `REST`, `RNFR`, `RNTO`, `SITE`, `SMNT`, `STRU`, `TYPE` |
+| `SEC` | `AUTH`, `CCC`, `PBSZ`, `PROT` and SSH key exchange commands |
+| `EXIT` | Logged once at session exit; **not** included in `ALL` |
+
+<Note>
+`EXIT` is intentionally excluded from `ALL` to preserve backward compatibility. Add it explicitly when you want a per-session summary line.
+</Note>
+
+Command classes can be combined with `+` and negation to refine what is logged:
+
+```apacheconf
+# Log SFTP class but omit READ and WRITE events
+ExtendedLog syslog:info SFTP+!READ,!WRITE default
+```
+
+---
+
+## Log options
+
+<ParamField path="LogOptions" type="string">
+  Modifies the format of `SystemLog` messages and all module logging. Options are enabled with `+` prefix and disabled with `-` prefix.
+
+  Supported options: `Hostname`, `Timestamp`, `VirtualHost`, `RoleBasedProcessLabels`
+
+  All are enabled by default **except** `RoleBasedProcessLabels`.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  ```apacheconf
+  # Remove timestamps and hostname (useful with systemd's journal)
+  LogOptions -Hostname -Timestamp +RoleBasedProcessLabels
+  ```
+</ParamField>
+
+---
+
+## Symlink safety
+
+<ParamField path="AllowLogSymlinks" type="boolean">
+  By default ProFTPD refuses to write logs to symlinks, to prevent a symlink attack where the server could be tricked into overwriting arbitrary files. Set to `on` only if you have a specific operational need.
+
+  **Context:** server config, `<VirtualHost>`, `<Global>`
+
+  <Warning>
+  Enabling `AllowLogSymlinks` with root-owned log paths creates a privilege escalation risk. Do not enable it unless you fully control the log directory.
+  </Warning>
+</ParamField>

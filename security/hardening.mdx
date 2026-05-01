@@ -1,0 +1,288 @@
+---
+title: "Hardening ProFTPD for production use"
+description: "Secure ProFTPD in production with chroot jailing, non-root operation, connection ACLs, brute-force protection, and defense-in-depth best practices."
+keywords: ["proftpd hardening", "ftp security", "chroot", "mod_ban", "connection acl", "proftpd production", "ftps required"]
+---
+
+A default ProFTPD installation is functional, but production deployments require additional hardening. This page covers the most impactful security controls available in ProFTPD: filesystem isolation with chroot, reduced-privilege operation, connection access controls, brute-force mitigation, and command restrictions. Apply these in layers — no single control is sufficient on its own.
+
+## Chroot jailing with DefaultRoot
+
+The `DefaultRoot` directive calls `chroot(2)` after login, restricting each user to a subtree of the filesystem. Users cannot navigate above their root directory, and cannot see or access files outside it.
+
+```apacheconf
+# Restrict all users to their home directories
+DefaultRoot ~
+```
+
+The `~` expands to the authenticated user's home directory. For more targeted control, the second parameter accepts a group expression:
+
+```apacheconf
+# Chroot everyone except members of the ftp-admins group
+DefaultRoot ~ !ftp-admins
+
+# Chroot users who are members of both group1 and group2 to a specific path
+DefaultRoot /srv/ftp group1,group2
+
+# Multiple DefaultRoot directives are evaluated in order; first match wins
+DefaultRoot /srv/admin admin-group
+DefaultRoot /srv/special special-group
+DefaultRoot ~
+```
+
+<Warning>
+`chroot(2)` requires that ProFTPD starts as root. If the server runs as a non-root user, `DefaultRoot` will not work.
+</Warning>
+
+<Note>
+Symlinks that point outside the chroot directory will break after `chroot(2)` is called. Use relative symlinks within the chroot tree, or use bind mounts to make shared directories available inside each user's chroot.
+</Note>
+
+## Running as a non-root user
+
+ProFTPD must start as root to bind to port 21 and call `chroot(2)`. After completing these privileged operations, it drops to the user and group configured with the `User` and `Group` directives:
+
+```apacheconf
+# Run worker processes as this user and group after startup
+User  nobody
+Group nogroup
+```
+
+Use a dedicated, low-privilege system account for ProFTPD rather than `nobody` in production:
+
+```bash
+# Create a dedicated system account
+useradd --system --no-create-home --shell /sbin/nologin proftpd
+```
+
+```apacheconf
+User  proftpd
+Group proftpd
+```
+
+### Linux capabilities with mod_cap
+
+On Linux, `mod_cap` allows ProFTPD to drop all Linux capabilities it does not need after startup, retaining only those required for normal operation. This limits damage if the process is compromised.
+
+```apacheconf
+<IfModule mod_cap.c>
+  CapabilitiesEngine on
+  CapabilitiesRootRevoke on
+</IfModule>
+```
+
+## Requiring TLS for all connections
+
+Force every client to use TLS/SSL before accepting any FTP commands. See the [TLS/FTPS guide](/security/tls-ftps) for full `mod_tls` configuration.
+
+```apacheconf
+<IfModule mod_tls.c>
+  TLSEngine on
+  TLSRequired on
+</IfModule>
+```
+
+## Connection ACLs
+
+ProFTPD is not a firewall — use your system firewall as the first line of defense. ProFTPD's `<Limit LOGIN>` blocks provide application-layer access control as a second layer.
+
+### IP-based allow and deny lists
+
+```apacheconf
+# Whitelist: allow only known addresses, deny everyone else
+<Limit LOGIN>
+  Allow from 192.168.1.0/24 10.0.0.0/8
+  Allow from trusted.example.com
+  DenyAll
+</Limit>
+```
+
+```apacheconf
+# Blacklist: deny known bad addresses, allow everyone else
+<Limit LOGIN>
+  Order deny,allow
+  Deny from 198.51.100.0/24
+  AllowAll
+</Limit>
+```
+
+### mod_wrap2 for TCP wrapper-style ACLs
+
+`mod_wrap2` supports storing access control lists in flat files or SQL tables, which scales better than inline `<Limit>` blocks for large lists:
+
+```apacheconf
+<IfModule mod_wrap2.c>
+  WrapEngine on
+  WrapServiceName "proftpd"
+  WrapTables file:/etc/proftpd/hosts.allow file:/etc/proftpd/hosts.deny
+</IfModule>
+```
+
+## Brute-force protection
+
+### MaxLoginAttempts
+
+Limits how many authentication failures a single connection is allowed before ProFTPD drops it:
+
+```apacheconf
+# Disconnect after 3 failed login attempts (default is 3)
+MaxLoginAttempts 3
+```
+
+### MaxClients
+
+Caps the total number of simultaneous connected clients to prevent resource exhaustion:
+
+```apacheconf
+# Allow at most 50 simultaneous connections
+MaxClients 50 "Sorry, the server is at capacity (%m connections). Try again later."
+```
+
+### mod_ban for automatic banning
+
+`mod_ban` automatically bans clients that exceed configurable thresholds for failed logins or other abusive behavior. Bans are stored in a flat file and survive server reloads.
+
+```apacheconf
+<IfModule mod_ban.c>
+  BanEngine on
+  BanLog /var/log/proftpd/ban.log
+  BanTable /var/db/proftpd/ban.tab
+
+  # Ban a client for 30 minutes after 5 failed logins within 2 minutes
+  BanOnEvent MaxLoginAttempts 5/00:02:00 00:30:00 \
+    "Banned for 30 minutes due to repeated login failures"
+
+  # Ban a client for 1 hour after any login as an unknown user
+  BanOnEvent AnonRejectPasswords 1/00:01:00 01:00:00
+</IfModule>
+```
+
+## Passive port range
+
+Restrict passive data connections to a specific port range. Open only this range in your firewall instead of all ephemeral ports:
+
+```apacheconf
+PassivePorts 49152 65534
+```
+
+## Hiding server information
+
+By default, ProFTPD announces its version number in the FTP banner. Disable this to reduce information leakage:
+
+```apacheconf
+# Show a generic banner without the ProFTPD version string
+ServerIdent off
+
+# Or show a custom banner
+ServerIdent on "FTP Server Ready"
+```
+
+## Disabling dangerous commands
+
+Use `<Limit>` blocks to disable FTP commands that are unnecessary or risky for your deployment.
+
+```apacheconf
+# Disable SITE CHMOD — prevents clients from changing file permissions
+<Limit SITE_CHMOD>
+  DenyAll
+</Limit>
+
+# Disable SITE CHOWN if present
+<Limit SITE_CHOWN>
+  DenyAll
+</Limit>
+
+# Disable all SITE extension commands
+<Limit SITE>
+  DenyAll
+</Limit>
+```
+
+## RequireValidShell
+
+Prevents users with invalid or locked shells (such as `/sbin/nologin` or `/bin/false`) from logging in via FTP. This stops service accounts and locked system users from accessing the FTP server even if they have valid credentials:
+
+```apacheconf
+RequireValidShell on
+```
+
+<Note>
+If you use `mod_sftp` for SFTP-only accounts with shell set to `/sbin/nologin`, those accounts will also be blocked from FTP by `RequireValidShell on`. This is usually the desired behavior — SFTP users should connect via the SFTP port, not FTP.
+</Note>
+
+## WtmpLog
+
+Logging to `wtmp`/`utmp` files requires root privileges and writes a record of every FTP login to the system's login accounting files. Disable this if you do not need ProFTPD logins to appear in `last` output, or if the server runs without root:
+
+```apacheconf
+WtmpLog off
+```
+
+## Hardened configuration example
+
+```apacheconf
+# Drop privileges after startup
+User  proftpd
+Group proftpd
+
+# Chroot all users to their home directories
+DefaultRoot ~
+
+# Block users with invalid/locked shells
+RequireValidShell on
+
+# Hide version information
+ServerIdent off
+
+# Do not log to wtmp
+WtmpLog off
+
+# Limit passive port range
+PassivePorts 49152 65534
+
+# Restrict concurrent clients
+MaxClients 100
+MaxLoginAttempts 3
+
+# Require TLS for all connections
+<IfModule mod_tls.c>
+  TLSEngine on
+  TLSRequired on
+  TLSRSACertificateFile    /etc/proftpd/ssl/server.cert.pem
+  TLSRSACertificateKeyFile /etc/proftpd/ssl/server.key.pem
+  TLSProtocol TLSv1.2 TLSv1.3
+</IfModule>
+
+# Disable dangerous commands
+<Limit SITE_CHMOD>
+  DenyAll
+</Limit>
+
+# Connection ACL: allow only internal networks
+<Limit LOGIN>
+  Allow from 10.0.0.0/8 192.168.0.0/16
+  DenyAll
+</Limit>
+
+# Automatic banning with mod_ban
+<IfModule mod_ban.c>
+  BanEngine on
+  BanLog  /var/log/proftpd/ban.log
+  BanTable /var/db/proftpd/ban.tab
+  BanOnEvent MaxLoginAttempts 5/00:02:00 00:30:00
+</IfModule>
+
+# Linux capabilities hardening
+<IfModule mod_cap.c>
+  CapabilitiesEngine on
+  CapabilitiesRootRevoke on
+</IfModule>
+```
+
+## Keeping ProFTPD updated
+
+Security vulnerabilities are disclosed and patched in new ProFTPD releases. Subscribe to the [ProFTPD announcement list](https://github.com/proftpd/proftpd) or monitor the project's GitHub releases page to stay informed. The current stable release series is **1.3.10**.
+
+<Tip>
+After applying configuration changes, always test with a locked-down test client before rolling out to production. Use `proftpd --configtest` to validate the configuration file syntax without restarting the running server.
+</Tip>

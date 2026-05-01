@@ -1,0 +1,288 @@
+---
+title: "FTP command limits and access control"
+description: "Use Limit sections to restrict FTP commands by user, group, or IP. Learn AllowUser, DenyAll, Order, and patterns for read-only and upload-only directories."
+keywords: ["Limit", "AllowUser", "DenyUser", "AllowGroup", "DenyGroup", "AllowAll", "DenyAll", "Order", "AllowClass", "DenyClass", "SITE_CHMOD", "access control"]
+---
+
+ProFTPD's `<Limit>` sections give you fine-grained control over who can use which FTP commands and when. You can restrict individual commands or entire command groups, and you can scope the restrictions by user, group, IP address, or class. `<Limit>` sections can appear inside `<Directory>`, `<Anonymous>`, `<VirtualHost>`, or the top-level server config.
+
+## Commands and command groups
+
+A `<Limit>` section names one or more FTP commands or command groups to restrict:
+
+```apacheconf
+<Limit STOR DELE>
+  DenyAll
+</Limit>
+```
+
+The available command groups are:
+
+| Group | Covers |
+|---|---|
+| `ALL` | All FTP commands (except `LOGIN`) |
+| `DIRS` | `CDUP`, `CWD`, `LIST`, `MDTM`, `MLSD`, `MLST`, `NLST`, `PWD`, `RNFR`, `STAT`, `XCUP`, `XCWD`, `XPWD` |
+| `LOGIN` | Client login |
+| `READ` | `RETR`, `SIZE` |
+| `WRITE` | `APPE`, `DELE`, `MKD`, `RMD`, `RNTO`, `STOR`, `STOU`, `XMKD`, `XRMD` |
+
+Raw command names (like `STOR`) have higher precedence than command groups (like `WRITE`), which in turn have higher precedence than `ALL`. When the same raw command is covered by multiple `<Limit>` sections, the one appearing later in the config file wins.
+
+## Access control directives
+
+Inside a `<Limit>` section, use these directives to allow or deny access:
+
+| Directive | Description |
+|---|---|
+| `AllowAll` | Explicitly allows all clients |
+| `DenyAll` | Explicitly denies all clients |
+| `AllowUser name` | Allows a specific user |
+| `DenyUser name` | Denies a specific user |
+| `AllowGroup name` | Allows members of a group |
+| `DenyGroup name` | Denies members of a group |
+| `AllowClass name` | Allows clients in a defined class |
+| `DenyClass name` | Denies clients in a defined class |
+| `Allow from host/network` | Allows specific hosts or networks |
+| `Deny from host/network` | Denies specific hosts or networks |
+
+## The Order directive
+
+`Order` sets the default policy when neither `Allow` nor `Deny` rules match. ProFTPD's interpretation differs from Apache's:
+
+| Order | Meaning in ProFTPD |
+|---|---|
+| `Allow,Deny` | Access is **allowed** by default; an explicit `Deny` overrides |
+| `Deny,Allow` | Access is **denied** by default; an explicit `Allow` overrides |
+
+```apacheconf
+<Limit ALL>
+  Order  Allow,Deny
+  Allow  from 10.0.0.0/8
+  DenyAll
+</Limit>
+```
+
+<Warning>
+ProFTPD's `Order` semantics are the **opposite** of Apache's. In Apache, `Order Allow,Deny` means deny by default; in ProFTPD it means allow by default. If you're coming from Apache configuration, double-check your `Order` usage.
+</Warning>
+
+## AllowUser and DenyUser: use one per name
+
+ProFTPD evaluates multiple names on a single `AllowUser` (or `DenyUser`) directive as a boolean AND — all names must match simultaneously, which is impossible for a single user. Use a separate directive for each user:
+
+```apacheconf
+# Correct: one AllowUser per name
+<Limit DELE>
+  AllowUser alice
+  AllowUser bob
+  DenyAll
+</Limit>
+
+# Incorrect: AllowUser alice,bob means both must match at once
+# <Limit DELE>
+#   AllowUser alice,bob
+#   DenyAll
+# </Limit>
+```
+
+<Note>
+Limit directives match on names, not on underlying UIDs or GIDs. If two usernames share a UID, you can still apply different limits to each name.
+</Note>
+
+## SITE commands
+
+To restrict a `SITE` subcommand, combine `SITE` and the command name with an underscore:
+
+```apacheconf
+# Block SITE CHMOD for all users
+<Limit SITE_CHMOD>
+  DenyAll
+</Limit>
+
+# Allow SITE CHMOD only for the ftpadm user
+<Limit SITE_CHMOD>
+  AllowUser ftpadm
+  DenyAll
+</Limit>
+```
+
+## Common patterns
+
+### Read-only access
+
+Allow a user to browse and download but not upload, delete, or modify files:
+
+```apacheconf
+# Assumes user is chrooted to their home directory
+<Directory ~>
+  <Limit CWD PWD DIRS READ>
+    AllowUser readonly_user
+  </Limit>
+
+  <Limit ALL>
+    DenyUser readonly_user
+  </Limit>
+</Directory>
+```
+
+### Upload-only directory
+
+Clients can upload files but cannot list, download, or delete:
+
+```apacheconf
+<Directory /var/ftp/incoming>
+  <Limit ALL>
+    DenyAll
+  </Limit>
+
+  <Limit CDUP CWD PWD XCWD XCUP>
+    AllowAll
+  </Limit>
+
+  <Limit STOR STOU>
+    AllowAll
+  </Limit>
+</Directory>
+```
+
+### Blind drop box
+
+Clients can upload and download but cannot list directory contents:
+
+```apacheconf
+<Directory /var/ftp/dropbox>
+  <Limit LIST NLST MLSD MLST STAT>
+    DenyAll
+  </Limit>
+</Directory>
+```
+
+### Allow deletes only for a specific user
+
+```apacheconf
+<Directory /var/ftp/shared>
+  <Limit DELE>
+    AllowUser ftpadm
+    DenyAll
+  </Limit>
+</Directory>
+```
+
+### Restrict login to specific users or groups
+
+```apacheconf
+<Limit LOGIN>
+  AllowUser alice
+  AllowUser bob
+  AllowGroup ftpusers
+  DenyAll
+</Limit>
+```
+
+### Restrict login by IP address using a class
+
+```apacheconf
+<Class internal>
+  From 192.168.0.0/16
+</Class>
+
+<Limit LOGIN>
+  Order  Allow,Deny
+  Allow  from 192.168.0.0/16
+  DenyAll
+</Limit>
+```
+
+### Block active or passive data transfers
+
+```apacheconf
+# Block active (PORT/EPRT) transfers
+<Limit EPRT PORT>
+  DenyAll
+</Limit>
+
+# Block passive (PASV/EPSV) transfers
+<Limit EPSV PASV>
+  DenyAll
+</Limit>
+```
+
+## Limit inheritance
+
+`<Limit>` sections inside a `<Directory>` are inherited by all subdirectories unless a closer `<Limit>` section overrides them. This lets you set a broad deny rule at the root and selectively open up subdirectories:
+
+```apacheconf
+# Deny everything by default
+<Directory /var/ftp>
+  <Limit ALL>
+    DenyAll
+  </Limit>
+</Directory>
+
+# Allow read access in the public area
+<Directory /var/ftp/pub>
+  <Limit READ DIRS>
+    AllowAll
+  </Limit>
+</Directory>
+```
+
+## Limit placement in different contexts
+
+<AccordionGroup>
+  <Accordion title="Inside <Directory>">
+    Restricts commands for clients accessing that directory path. The restriction applies to the directory and all subdirectories unless overridden.
+
+    ```apacheconf
+    <Directory /var/ftp/uploads>
+      <Limit DELE>
+        DenyAll
+      </Limit>
+    </Directory>
+    ```
+  </Accordion>
+
+  <Accordion title="Inside <Anonymous>">
+    Restricts commands for all sessions within the anonymous chroot environment.
+
+    ```apacheconf
+    <Anonymous ~ftp>
+      User ftp
+      Group ftp
+      UserAlias anonymous ftp
+
+      <Limit WRITE>
+        DenyAll
+      </Limit>
+    </Anonymous>
+    ```
+  </Accordion>
+
+  <Accordion title="Inside <VirtualHost>">
+    Restricts commands for all sessions connecting to that virtual host.
+
+    ```apacheconf
+    <VirtualHost 10.0.0.5>
+      ServerName "Read-Only FTP"
+
+      <Limit WRITE>
+        DenyAll
+      </Limit>
+    </VirtualHost>
+    ```
+  </Accordion>
+
+  <Accordion title="Top-level server config">
+    Applies to all sessions on the default server. Commonly used for global restrictions like blocking `SITE CHMOD`.
+
+    ```apacheconf
+    <Limit SITE_CHMOD>
+      DenyAll
+    </Limit>
+    ```
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+Avoid defining multiple `<Limit LOGIN>` sections for the same vhost. When there are conflicts, ProFTPD uses the last one defined. Consolidate all login rules into a single `<Limit LOGIN>` section per vhost.
+</Tip>

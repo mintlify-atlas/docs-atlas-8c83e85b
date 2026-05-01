@@ -1,0 +1,233 @@
+---
+title: "mod_radius: RADIUS authentication support"
+description: "Authenticate ProFTPD users against a RADIUS server and record session activity with RADIUS accounting using mod_radius directives."
+keywords: ["mod_radius", "RADIUS authentication", "RADIUS accounting", "RadiusAuthServer", "RadiusAcctServer", "RadiusUserInfo", "RadiusEngine"]
+---
+
+The `mod_radius` module delegates FTP authentication decisions to an external RADIUS (Remote Authentication Dial-In User Service) server. RADIUS centralizes credential management across services, making it well-suited for organizations that already run RADIUS infrastructure for VPNs, Wi-Fi, or other network access. In addition to authentication, `mod_radius` can send accounting packets that record session statistics — bytes transferred, session duration, and termination reason — to a RADIUS accounting server.
+
+<Warning>
+RADIUS packets are sent over UDP without encryption. Keep your RADIUS servers on an internal network segment that is not reachable from the Internet, and use separate RADIUS servers for each service.
+</Warning>
+
+<Note>
+`mod_radius` is a contrib module and is not compiled by default. See [Compile-time setup](#compile-time-setup).
+</Note>
+
+## How RADIUS authentication works with FTP
+
+RADIUS answers a yes/no question: "Should this user be allowed in?" ProFTPD also needs a UID, GID, home directory, and shell to create a session. RADIUS servers do not supply these by default, so `mod_radius` provides two complementary approaches:
+
+1. **Static mapping** — use `RadiusUserInfo` with fixed values for every RADIUS-authenticated user.
+2. **Vendor-specific attributes (VSAs)** — configure the RADIUS server to return per-user UID/GID/homedir in custom attributes that `mod_radius` reads.
+
+If `RadiusUserInfo` is not configured, `mod_radius` performs "yes/no" authentication only and relies on another auth module (such as `mod_auth_unix`) to supply the account details.
+
+## Enabling the module
+
+### RadiusEngine
+
+```apacheconf
+RadiusEngine on
+```
+
+Enables or disables all RADIUS authentication and accounting. Set to `off` to disable the module without removing its configuration. Default is `off` (the module must be explicitly turned on).
+
+## Authentication server
+
+### RadiusAuthServer
+
+```apacheconf
+RadiusAuthServer server[:port] shared-secret [timeout]
+```
+
+Specifies a RADIUS server to use for authentication. The default port is 1812 (IANA-registered). If the server does not respond within `timeout` seconds (default 30), `mod_radius` tries the next configured server.
+
+```apacheconf
+# Single auth server on default port
+RadiusAuthServer radius.example.com secretkey
+
+# Explicit port and 10-second timeout
+RadiusAuthServer radius.example.com:1812 secretkey 10
+
+# Fallback server
+RadiusAuthServer radius2.example.com secretkey
+```
+
+You can configure multiple `RadiusAuthServer` directives. Each is tried in order until one responds.
+
+## Accounting server
+
+### RadiusAcctServer
+
+```apacheconf
+RadiusAcctServer server[:port] shared-secret [timeout]
+```
+
+Specifies a RADIUS accounting server. The default port is 1813. Configuring this directive automatically enables session accounting.
+
+`mod_radius` records the following data in accounting packets:
+
+| Attribute | Content |
+|---|---|
+| `Acct-Session-Id` | FTP session process ID |
+| `Acct-Session-Time` | Duration of the session in seconds |
+| `Acct-Input-Octets` | Bytes uploaded |
+| `Acct-Output-Octets` | Bytes downloaded |
+| `Acct-Authentic` | How the user was authenticated |
+| `Acct-Terminate-Cause` | Reason the session ended |
+| `Event-Timestamp` | Unix timestamp |
+
+```apacheconf
+RadiusAcctServer radius.example.com:1813 secretkey 15
+```
+
+## User information mapping
+
+### RadiusUserInfo
+
+```apacheconf
+RadiusUserInfo uid gid homedir shell
+```
+
+Maps fixed values for UID, GID, home directory, and shell to every RADIUS-authenticated user. Without this directive, `mod_radius` performs authentication only and expects another module to supply these values.
+
+```apacheconf
+# All RADIUS users map to uid 1001, gid 1001, /home/ftp, /bin/false
+RadiusUserInfo 1001 1001 /home/ftp /bin/false
+```
+
+To obtain values from Vendor-Specific Attributes (VSAs) in the RADIUS `Access-Accept` response, use the `$(attribute-id:default)` syntax:
+
+```apacheconf
+# Read UID from VSA 100, GID from VSA 101; fall back to 1001/1001
+RadiusUserInfo $(100:1001) $(101:1001) /home/ftp /bin/false
+```
+
+### RadiusGroupInfo
+
+```apacheconf
+RadiusGroupInfo primary-group-name suppl-group-names suppl-group-ids
+```
+
+Configures group membership for RADIUS-authenticated users. The primary group name must correspond to the GID set in `RadiusUserInfo`. Supplemental groups are comma-delimited lists; the number of names and IDs must match.
+
+```apacheconf
+# All RADIUS users belong to ftpusers; no supplemental groups
+RadiusGroupInfo ftpusers "" ""
+
+# With supplemental groups from VSAs
+RadiusGroupInfo ftpusers $(200:editors) $(201:1002)
+```
+
+## NAS identity
+
+### RadiusNASIdentifier
+
+```apacheconf
+RadiusNASIdentifier ftp
+```
+
+Sets the `NAS-Identifier` string included in every RADIUS packet. The default is `ftp` for FTP sessions and `ssh2` for SFTP/SCP sessions (when `mod_sftp` is active).
+
+### Common packet attributes
+
+`mod_radius` always includes these attributes in every request:
+
+| Attribute | Value |
+|---|---|
+| `User-Name` | FTP username |
+| `NAS-Identifier` | `ftp` or `ssh2` |
+| `NAS-IP-Address` | IP address of the ProFTPD server |
+| `NAS-Port` | Server port |
+| `NAS-Port-Type` | Always `Virtual` |
+| `Calling-Station-Id` | IP address of the connecting client |
+| `Message-Authenticator` | MAC per RFC 3579 |
+
+## Vendor-specific attributes
+
+### RadiusVendor
+
+```apacheconf
+RadiusVendor name id
+```
+
+Sets the vendor name and IANA enterprise number that `mod_radius` uses when looking for vendor-specific attributes (VSAs) in RADIUS response packets. Default is `Unix` with ID `4`.
+
+```apacheconf
+# Use a custom vendor namespace
+RadiusVendor MyOrg 12345
+```
+
+## Realm suffix
+
+### RadiusRealm
+
+```apacheconf
+RadiusRealm .example.com
+```
+
+Appends a realm string to the username in RADIUS packets. Used when the RADIUS server routes authentication based on realm.
+
+```apacheconf
+# user "alice" is sent to RADIUS as "alice@example.com"
+RadiusRealm @example.com
+```
+
+## Logging
+
+```apacheconf
+RadiusLog /var/log/proftpd/radius.log
+```
+
+Writes `mod_radius` status and error messages to the given file. Set to `"none"` to suppress logging.
+
+For trace-level debugging:
+
+```apacheconf
+TraceLog /var/log/proftpd/trace.log
+Trace radius:20
+```
+
+## Example configuration
+
+```apacheconf
+<IfModule mod_radius.c>
+  RadiusEngine on
+
+  # Authentication server
+  RadiusAuthServer radius.example.com secretkey 10
+
+  # Accounting server (enables session accounting)
+  RadiusAcctServer radius.example.com:1813 secretkey 10
+
+  # Map all RADIUS users to a shared FTP account
+  RadiusUserInfo 1001 1001 /var/ftp/users /bin/false
+  RadiusGroupInfo ftpusers "" ""
+
+  # Label this NAS
+  RadiusNASIdentifier proftpd-main
+
+  RadiusLog /var/log/proftpd/radius.log
+</IfModule>
+```
+
+## Compile-time setup
+
+```bash
+./configure --enable-openssl --with-modules=mod_radius
+make
+make install
+```
+
+To build as a DSO (dynamically loaded) module:
+
+```bash
+./configure --enable-dso --enable-openssl --with-shared=mod_radius
+make
+make install
+```
+
+<Note>
+SELinux may block the UDP sockets that RADIUS uses. To allow them, run: `setsebool -P nis_enabled 1`
+</Note>

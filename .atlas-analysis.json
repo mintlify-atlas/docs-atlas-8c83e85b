@@ -1,0 +1,130 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "ProFTPD",
+  "projectDescription": "A highly configurable, security-focused FTP/FTPS/SFTP server daemon for Unix and Unix-like operating systems.",
+  "theme": "aspen",
+  "primaryColor": "#fb0d0d",
+  "lightColor": "#3636fc",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/overview",
+              "configuration/server-types",
+              "configuration/virtual-hosts",
+              "configuration/directory-access",
+              "configuration/limits-and-acls"
+            ]
+          },
+          {
+            "group": "Authentication",
+            "pages": [
+              "authentication/overview",
+              "authentication/pam-unix",
+              "authentication/sql-ldap",
+              "authentication/virtual-users"
+            ]
+          },
+          {
+            "group": "Secure Transfers",
+            "pages": [
+              "security/tls-ftps",
+              "security/sftp-scp",
+              "security/hardening"
+            ]
+          },
+          {
+            "group": "Operations",
+            "pages": [
+              "operations/logging",
+              "operations/monitoring",
+              "operations/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Modules",
+        "groups": [
+          {
+            "group": "Core Modules",
+            "pages": [
+              "modules/mod_core",
+              "modules/mod_auth",
+              "modules/mod_log",
+              "modules/mod_xfer",
+              "modules/mod_ls"
+            ]
+          },
+          {
+            "group": "Security Modules",
+            "pages": [
+              "modules/mod_tls",
+              "modules/mod_sftp",
+              "modules/mod_ban",
+              "modules/mod_wrap2"
+            ]
+          },
+          {
+            "group": "Auth Backend Modules",
+            "pages": [
+              "modules/mod_sql",
+              "modules/mod_ldap",
+              "modules/mod_radius",
+              "modules/mod_auth_otp"
+            ]
+          },
+          {
+            "group": "Extension Modules",
+            "pages": [
+              "modules/mod_quotatab",
+              "modules/mod_rewrite",
+              "modules/mod_ifsession",
+              "modules/mod_dso"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "FTP, FTPS (TLS/SSL), and SFTP/SCP protocol support",
+    "Apache-style configuration file (proftpd.conf) with per-directory .ftpaccess",
+    "Multiple authentication backends: PAM, LDAP, SQL, RADIUS, file-based",
+    "Virtual hosts and anonymous FTP services",
+    "Modular architecture with DSO (dynamic shared object) support",
+    "chroot jailing and virtual user support",
+    "Standalone or inetd/xinetd operation modes",
+    "Non-root server operation for enhanced security",
+    "Extensible logging with custom log formats",
+    "Connection ACLs, IP-based filtering, and rate limiting"
+  ],
+  "publicApiSurface": [
+    "proftpd daemon (standalone/inetd mode)",
+    "ftpdctl control interface",
+    "proftpd.conf configuration directives",
+    "mod_core configuration contexts: <VirtualHost>, <Global>, <Anonymous>, <Directory>, <Limit>",
+    "mod_auth: AuthOrder, AuthUserFile, AuthGroupFile",
+    "mod_tls: TLSEngine, TLSProtocol, TLSRequired, TLSRSACertificateFile",
+    "mod_sftp: SFTPEngine, SFTPHostKey, SFTPAuthorizedUserKeys",
+    "mod_sql: SQLBackend, SQLConnectInfo, SQLAuthTypes",
+    "mod_ldap: LDAPServer, LDAPBindDN, LDAPUsers",
+    "mod_log: ExtendedLog, LogFormat, TransferLog",
+    "mod_ban: BanEngine, BanOnEvent, BanTable",
+    "mod_quotatab: QuotaEngine, QuotaLimitTable, QuotaTallyTable",
+    "Module API: pr_module_t, pr_cmd_t, pr_response_add(), pr_auth_*"
+  ]
+}

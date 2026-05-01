@@ -1,0 +1,358 @@
+---
+title: "Troubleshooting ProFTPD issues"
+description: "Diagnose common ProFTPD problems — connection failures, auth errors, passive mode, TLS issues — using debug logging, trace channels, and log analysis."
+keywords: ["proftpd troubleshooting", "debug logging", "TraceLog", "DebugLevel", "passive mode", "530 login incorrect", "TLS certificate", "SFTP", "UseReverseDNS"]
+---
+
+Most ProFTPD problems fall into a small set of categories: the server won't start, clients can't connect, authentication fails, or transfers are broken. This guide walks through how to get useful diagnostic information and how to resolve the most common issues.
+
+## Enabling debug logging
+
+Before investigating a specific problem, enable detailed logging so you can see exactly what ProFTPD is doing.
+
+### Running in foreground debug mode
+
+The fastest way to see all debug output is to stop the running server and start it manually in the foreground:
+
+```bash
+# Stop the running daemon first
+kill -TERM $(cat /var/run/proftpd.pid)
+
+# Start in foreground with maximum debug level
+proftpd -n -d 10
+```
+
+The `-n` flag keeps proftpd in the foreground (no daemon mode) and sends all output to stderr. The `-d 10` sets the debug level to its maximum. You can capture everything to a file:
+
+```bash
+proftpd -n -d 10 2>&1 | tee /tmp/proftpd-debug.log
+```
+
+<Warning>
+Make sure no other proftpd instance is running before using this command. If port 21 is already bound, you will see: `Failed binding to 0.0.0.0, port 21: Address already in use`
+</Warning>
+
+### Checking the configuration syntax first
+
+Before starting a debug session, verify your configuration file has no syntax errors:
+
+```bash
+# Syntax check with debug output
+proftpd -t -d 10
+
+# Test an alternate config file before deploying it
+proftpd -c /path/to/proftpd.conf.new -t -d 10
+```
+
+### Setting DebugLevel in proftpd.conf
+
+To enable persistent debug logging without modifying startup scripts, add `DebugLevel` to your configuration. This only applies when using `SystemLog` (not syslog):
+
+```apacheconf
+SystemLog /var/log/proftpd/proftpd.log
+DebugLevel 5
+```
+
+Debug levels range from 0 (off) to 10 (maximum verbosity). Level 5 is a good starting point for most investigations.
+
+## Trace logging
+
+Trace logging provides finer-grained per-subsystem logging than `DebugLevel`. It is especially useful for diagnosing TLS, SFTP, and authentication issues.
+
+<Steps>
+  <Step title="Configure TraceLog and Trace in proftpd.conf">
+    Place these directives at the **very top** of `proftpd.conf`, before any other directives:
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace DEFAULT:10
+    ```
+
+    `DEFAULT:10` enables all built-in channels at level 10 (maximum). To target a specific area, list only the channels you need:
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace auth:10 config:5 command:8
+    ```
+  </Step>
+  <Step title="Add module-specific channels as needed">
+    Module channels like `tls` and `sftp` are not part of `DEFAULT`. Add them explicitly:
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace DEFAULT:10 tls:20 sftp:10
+    ```
+  </Step>
+  <Step title="Reload and reproduce the issue">
+    Send `SIGHUP` to reload the configuration, then reproduce the problem. The trace log will contain timestamped entries in the format:
+
+    ```
+    Jan 16 17:15:58 [30583] <auth:6>: dispatching auth request "endgrent" to module mod_auth_unix
+    ```
+  </Step>
+  <Step title="Remove trace directives when done">
+    Trace logging is expensive. Remove or set all levels to `0` once you have gathered the needed information:
+
+    ```apacheconf
+    Trace DEFAULT:0
+    ```
+  </Step>
+</Steps>
+
+### Adjusting trace levels at runtime
+
+If `mod_ctrls_admin` is enabled, you can change trace levels without restarting or editing `proftpd.conf`:
+
+```bash
+# Enable TLS tracing at level 20 for new sessions
+ftpdctl trace tls:20
+
+# Disable all tracing
+ftpdctl trace DEFAULT:0
+```
+
+## Common problems and solutions
+
+<AccordionGroup>
+  <Accordion title="Can't bind to port 21 — address already in use">
+    ProFTPD must start as `root` to bind to port 21 (privileged ports below 1024 require root on most Unix systems).
+
+    Check what is holding the port:
+
+    ```bash
+    ss -tlnp | grep :21
+    ```
+
+    If another proftpd is already running:
+
+    ```bash
+    kill -TERM $(cat /var/run/proftpd.pid)
+    ```
+
+    If you intentionally want to run on a non-privileged port, change the `Port` directive:
+
+    ```apacheconf
+    Port 2121
+    ```
+  </Accordion>
+
+  <Accordion title="Passive mode connection failures">
+    Clients connecting through firewalls or NAT often fail during passive mode (PASV) data transfers. The server reports the wrong external IP address in the PASV response.
+
+    Set `MasqueradeAddress` to your external IP or hostname:
+
+    ```apacheconf
+    MasqueradeAddress ftp.example.com
+    ```
+
+    Restrict the range of ports used for passive connections and ensure your firewall allows them:
+
+    ```apacheconf
+    PassivePorts 49152 65534
+    ```
+
+    If clients use active mode (PORT), ensure the server can make outbound connections to the client's data port.
+  </Accordion>
+
+  <Accordion title="530 Login incorrect">
+    A `530 Login incorrect` response means authentication failed. Work through these checks:
+
+    **Check the user exists:**
+
+    ```bash
+    getent passwd alice
+    ```
+
+    **Check AuthUserFile path (if using virtual users):**
+
+    ```apacheconf
+    # Verify this file exists and is readable by proftpd
+    AuthUserFile /etc/proftpd/ftpd.passwd
+    ```
+
+    **Check RequireValidShell:**
+
+    By default, ProFTPD requires users to have a valid shell listed in `/etc/shells`. If the user's shell (e.g. `/sbin/nologin`) is not in that file, login is refused:
+
+    ```apacheconf
+    # Disable the valid-shell check
+    RequireValidShell off
+    ```
+
+    **Enable auth tracing to see the exact failure:**
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace auth:10 pam:10
+    ```
+  </Accordion>
+
+  <Accordion title="Permission denied on chroot (DefaultRoot)">
+    When `DefaultRoot` is set, ProFTPD uses `chroot(2)` to restrict the session to the user's home directory. The most common cause of failures is incorrect directory ownership or permissions.
+
+    The chroot target directory must be **owned by root** and **not writable by the user**:
+
+    ```bash
+    # Correct permissions for a chroot jail
+    ls -ld /home/alice
+    # drwxr-xr-x 3 root root 4096 Jan 20 2025 /home/alice
+
+    # The user-writable subdirectory lives inside
+    ls -ld /home/alice/files
+    # drwxr-xr-x 2 alice alice 4096 Jan 20 2025 /home/alice/files
+    ```
+
+    Enable the `fileperms` trace channel for detailed permission error diagnostics:
+
+    ```apacheconf
+    Trace fileperms:10
+    ```
+  </Accordion>
+
+  <Accordion title="TLS certificate errors">
+    If clients report certificate errors or cannot complete a TLS handshake, check these in order:
+
+    **Verify certificate and key file paths are correct and readable:**
+
+    ```apacheconf
+    TLSRSACertificateFile    /etc/ssl/certs/proftpd.crt
+    TLSRSACertificateKeyFile /etc/ssl/private/proftpd.key
+    ```
+
+    **Check file permissions:**
+
+    ```bash
+    ls -l /etc/ssl/private/proftpd.key
+    # Should be readable only by root: -rw------- 1 root root
+    ```
+
+    **Test TLS connectivity from the command line:**
+
+    ```bash
+    openssl s_client -connect ftp.example.com:21 -starttls ftp
+    ```
+
+    **Enable TLS trace logging for detailed handshake output:**
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace tls:20
+    ```
+  </Accordion>
+
+  <Accordion title="SFTP connection refused or not working">
+    SFTP runs over SSH, not FTP. It uses a different port (default 22 or a custom port) and requires `mod_sftp` to be enabled.
+
+    **Verify mod_sftp is loaded:**
+
+    ```bash
+    proftpd -l | grep mod_sftp
+    ```
+
+    **Check that SFTPEngine is on:**
+
+    ```apacheconf
+    <IfModule mod_sftp.c>
+      SFTPEngine on
+      Port 2222
+      SFTPLog /var/log/proftpd/sftp.log
+
+      SFTPHostKey /etc/ssh/ssh_host_rsa_key
+      SFTPHostKey /etc/ssh/ssh_host_ed25519_key
+    </IfModule>
+    ```
+
+    **Enable SFTP trace logging:**
+
+    ```apacheconf
+    TraceLog /var/log/proftpd/trace.log
+    Trace sftp:10 ssh2:10
+    ```
+
+    Remember: SFTP clients connect to the `Port` defined inside the `mod_sftp` block, not to the FTP port 21.
+  </Accordion>
+
+  <Accordion title="Slow directory listings or slow logins">
+    ProFTPD performs reverse DNS lookups on connecting clients by default. On networks where reverse DNS is not configured, each connection waits for a lookup timeout before proceeding.
+
+    Disable reverse DNS lookups:
+
+    ```apacheconf
+    UseReverseDNS off
+    ```
+
+    This makes ProFTPD use IP addresses instead of hostnames in logs and for access control matching based on hostnames. If you use hostname-based `Allow`/`Deny` rules, review them after disabling reverse DNS.
+
+    Also disable ident lookups if `IdentLookups` is on:
+
+    ```apacheconf
+    IdentLookups off
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Reading xferlog entries
+
+The `TransferLog` records one line per completed transfer. Here is how to read a typical entry:
+
+```
+Mon Jan 20 14:32:01 2025 2 client.example.com 153600 /home/alice/report.pdf b _ o r alice ftp 0 * c
+```
+
+Parsed:
+
+| Field | Value | Meaning |
+|---|---|---|
+| Timestamp | `Mon Jan 20 14:32:01 2025` | Transfer completed at this time |
+| Transfer time | `2` | 2 seconds |
+| Remote host | `client.example.com` | Client hostname |
+| File size | `153600` | 153,600 bytes |
+| Filename | `/home/alice/report.pdf` | File transferred |
+| Transfer type | `b` | Binary |
+| Special action | `_` | No compression |
+| Direction | `o` | Outgoing (download) |
+| Access mode | `r` | Real user (not anonymous) |
+| Username | `alice` | Authenticated user |
+| Service | `ftp` | Protocol |
+| Auth method | `0` | None (identd not used) |
+| Auth user | `*` | Not available |
+| Status | `c` | Complete |
+
+An `i` in the completion-status field means the transfer was interrupted before finishing.
+
+## Using ftpdctl to check server state
+
+When `mod_ctrls` and `mod_ctrls_admin` are configured, you can inspect and manage the running server:
+
+```bash
+# Show server status
+ftpdctl status
+
+# List all active sessions (requires mod_ctrls_admin)
+ftpdctl dump
+
+# Disconnect a specific user
+ftpdctl kick user alice
+
+# Check the current trace log levels
+ftpdctl trace
+```
+
+See the [monitoring guide](/operations/monitoring) for full `ftpdctl` setup instructions.
+
+## Checking version and compiled modules
+
+When reporting issues, always include the output of these commands:
+
+```bash
+# Show version
+proftpd -v
+
+# Show version with compile-time options
+proftpd -vv
+
+# List compiled-in modules
+proftpd -l
+```
+
+The `-l` output helps identify whether a module (such as `mod_tls` or `mod_sftp`) is actually compiled in, or whether an error message is coming from an unexpected module.

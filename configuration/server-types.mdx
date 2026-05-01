@@ -1,0 +1,144 @@
+---
+title: "Standalone vs inetd server modes"
+description: "ProFTPD runs as a persistent standalone daemon or on-demand via inetd/xinetd. Learn the tradeoffs and how to configure each mode, including MaxInstances."
+keywords: ["ServerType", "standalone", "inetd", "xinetd", "MaxInstances", "Port", "UseIPv6", "daemon mode"]
+---
+
+Every Unix network server must choose how it receives incoming connections: it can listen on its own port continuously, or it can rely on a "super-server" like `inetd` or `xinetd` to accept connections and invoke it on demand. ProFTPD calls this choice `ServerType`, and it is a mandatory directive — you must set it to either `standalone` or `inetd`.
+
+<Warning>
+The two modes are mutually exclusive. If you try to run ProFTPD in `standalone` mode while `inetd` or `xinetd` is also configured to handle FTP on the same address and port, the daemon will fail to bind and log an error like: `Failed binding to 127.0.0.1, port 21: Address already in use`.
+</Warning>
+
+## Standalone mode
+
+In standalone mode, ProFTPD starts as a persistent daemon, listens on the configured port itself, and forks a child process for each incoming connection. This is the recommended mode for most deployments.
+
+```apacheconf
+ServerType standalone
+DefaultServer on
+Port 21
+```
+
+**Advantages:**
+- The configuration file is parsed once at startup, not on every connection — lower overhead for busy servers
+- No changes needed to external configuration files (`inetd.conf`, `xinetd.conf`) when you adjust ports or add virtual hosts
+- Better suited for high-traffic sites
+
+**Drawback:**
+- You must restart the server after every configuration change:
+
+```bash
+# Send SIGHUP to reload config, or restart the daemon
+kill -HUP $(cat /var/run/proftpd.pid)
+```
+
+### Limiting concurrent connections
+
+The `MaxInstances` directive caps the number of simultaneous child processes (i.e., concurrent client sessions) in standalone mode:
+
+```apacheconf
+ServerType  standalone
+MaxInstances  30
+```
+
+`MaxInstances` has no effect in `inetd` mode — use your `inetd`/`xinetd` configuration to limit concurrency there.
+
+### IPv6 support
+
+Set `UseIPv6` to control whether the daemon listens on IPv6 sockets:
+
+```apacheconf
+UseIPv6 off   # disable IPv6 (default in many distributions)
+```
+
+## Inetd mode
+
+In inetd mode, ProFTPD is launched by `inetd` or `xinetd` whenever a client connects to the FTP port. ProFTPD reads its configuration file fresh for every new session.
+
+```apacheconf
+ServerType inetd
+```
+
+**Advantages:**
+- Configuration changes take effect immediately for new sessions — no server restart required
+- Low memory footprint when FTP traffic is infrequent
+
+**Drawbacks:**
+- Higher per-connection overhead because the config file is parsed on every connection
+- Harder to use non-standard ports with classic `inetd` (see below)
+
+<Note>
+If you start a ProFTPD configured with `ServerType inetd` directly from the command line, you will see: `Fatal: Socket operation on non-socket`. This is expected — in `inetd` mode, ProFTPD expects the socket to be handed to it by the super-server, not opened by itself.
+</Note>
+
+### Configuring inetd
+
+Add an entry to `/etc/inetd.conf`:
+
+```text
+ftp  stream  tcp  nowait  root  /usr/sbin/tcpd  /usr/sbin/proftpd
+```
+
+After editing `/etc/inetd.conf`, restart `inetd` to apply the change.
+
+### Configuring xinetd
+
+Create or edit `/etc/xinetd.d/proftpd`:
+
+```apacheconf
+service ftp
+{
+    disable        = no
+    flags          = IPv4
+    socket_type    = stream
+    wait           = no
+    user           = root
+    server         = /usr/sbin/proftpd
+    server_args    = -c /etc/proftpd.conf
+}
+```
+
+`xinetd` supports non-standard ports directly via the `port` attribute in its configuration, making it more flexible than classic `inetd` when you need FTP on a port other than 21.
+
+<Tip>
+If `xinetd` is logging `USERID` entries, it performs an IDENT lookup on every connection which can slow down logins noticeably. Remove `USERID` from `log_on_success` and `log_on_failure` in your `xinetd` configuration to fix this.
+</Tip>
+
+## Choosing a mode
+
+<Tabs>
+  <Tab title="Use standalone when">
+    - Your site handles moderate to high FTP traffic
+    - You want lower per-connection overhead
+    - You prefer not to manage `inetd`/`xinetd` configuration
+    - You need `MaxInstances` to cap concurrent sessions
+  </Tab>
+  <Tab title="Use inetd when">
+    - FTP usage is infrequent and memory footprint matters
+    - You want configuration changes to take effect without a restart
+    - Your system already uses `xinetd` to manage network services
+    - You need `tcpwrappers` integration through the standard `inetd` path
+  </Tab>
+</Tabs>
+
+## Switching between modes
+
+<Steps>
+  <Step title="Switching from inetd to standalone">
+    Remove the FTP entry from `/etc/inetd.conf`, `/etc/xinetd.conf`, or `/etc/xinetd.d/`. Restart `inetd`/`xinetd` so it stops listening on port 21. Then update `proftpd.conf`:
+
+    ```apacheconf
+    ServerType standalone
+    ```
+
+    Start ProFTPD manually to confirm it works before adding it to your init system.
+  </Step>
+  <Step title="Switching from standalone to inetd">
+    Stop the running ProFTPD daemon completely. Add the appropriate entry to your `inetd`/`xinetd` configuration (shown above). Restart `inetd`/`xinetd`. Update `proftpd.conf`:
+
+    ```apacheconf
+    ServerType inetd
+    ```
+  </Step>
+</Steps>

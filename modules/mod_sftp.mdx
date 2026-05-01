@@ -1,0 +1,353 @@
+---
+title: "mod_sftp: SFTP and SCP server module"
+description: "Complete mod_sftp reference for running an SSH2 SFTP/SCP server in ProFTPD: host keys, auth methods, ciphers, key exchange, and virtual host configuration."
+keywords: ["mod_sftp", "SFTP", "SCP", "SSH2", "proftpd sftp", "SFTPEngine", "SFTPHostKey", "public key authentication"]
+---
+
+`mod_sftp` implements the SSH2 protocol and its SFTP subsystem inside ProFTPD, enabling secure file transfers without running a separate SSH daemon. It supports SFTP and SCP protocols, password and public-key authentication, compression, and per-client tuning. The module does not provide shell access. It requires OpenSSL and is not compiled by default.
+
+<Note>
+SFTP (SSH File Transfer Protocol) uses a single TCP connection and is completely unrelated to FTP. It is often preferred over FTPS for firewall-friendly secure transfers. For FTP over TLS, see [`mod_tls`](/modules/mod_tls).
+</Note>
+
+## Installation
+
+Build ProFTPD with `mod_sftp` included:
+
+```bash
+./configure --with-modules=mod_sftp
+make && make install
+```
+
+To build as a DSO module:
+
+```bash
+./configure --enable-dso --with-shared=mod_sftp
+make && make install
+```
+
+## Directives
+
+### SFTPEngine
+
+Enables or disables the SSH2/SFTP engine for a server or virtual host. Disabled by default.
+
+<ParamField path="SFTPEngine" type="on|off" default="off">
+  Enable SFTP processing for this server context. Typically placed inside a `<VirtualHost>` block on a dedicated port.
+</ParamField>
+
+```apacheconf
+SFTPEngine on
+```
+
+---
+
+### SFTPLog
+
+Specifies the log file for `mod_sftp` activity. The path must be absolute, not world-writable, and not a symbolic link (unless `AllowLogSymlinks on` is set).
+
+<ParamField path="SFTPLog" type="path|none" default="none">
+  Full path to the SFTP log file, or `none` to disable logging.
+</ParamField>
+
+```apacheconf
+SFTPLog /var/log/proftpd/sftp.log
+```
+
+---
+
+### SFTPHostKey
+
+Configures a host key file for SSH2 key exchange. This directive is **required**. You can specify multiple `SFTPHostKey` lines — one per key type. Use the same key files as your system SSH daemon to avoid client confusion.
+
+<ParamField path="SFTPHostKey" type="file|agent:/path|NoRSA|NoDSA|NoECDSA|NoEd25519" default="none">
+  Path to a PEM-encoded private host key, an SSH agent socket path (prefixed with `agent:`), or a flag to disable a globally inherited key type. Multiple directives are allowed.
+</ParamField>
+
+```apacheconf
+SFTPHostKey /etc/ssh/ssh_host_rsa_key
+SFTPHostKey /etc/ssh/ssh_host_ecdsa_key
+SFTPHostKey /etc/ssh/ssh_host_ed25519_key
+```
+
+<Warning>
+OpenSSH uses an OpenSSH-specific private key format (starting with `-----BEGIN OPENSSH PRIVATE KEY-----`) by default since version 7.8. ProFTPD 1.3.7 and later can read this format. For older ProFTPD versions, convert keys to PEM format: `ssh-keygen -p -f /path/to/key -m PEM`.
+</Warning>
+
+---
+
+### SFTPAuthorizedUserKeys
+
+Configures the file or store where `mod_sftp` looks for a user's authorized public keys during public-key authentication. The `%u` variable in the path is replaced with the connecting username.
+
+<ParamField path="SFTPAuthorizedUserKeys" type="scheme:path" default="none">
+  Key store specification. The `file:` scheme reads from a flat file in RFC4716 format. Use `%u` for per-user paths. SQL and other backends require additional submodules.
+</ParamField>
+
+```apacheconf
+# Per-user files in a central directory
+SFTPAuthorizedUserKeys file:/etc/proftpd/authorized_keys/%u
+
+# Per-user file in each user's home directory
+SFTPAuthorizedUserKeys file:~/.sftp/authorized_keys
+```
+
+<Note>
+Keys must be in RFC4716 format (SSH2 public key format), not OpenSSH `authorized_keys` format. Convert with: `ssh-keygen -e -f ~/.ssh/id_rsa.pub -m RFC4716`
+</Note>
+
+---
+
+### SFTPAuthorizedHostKeys
+
+Path to the file containing authorized host public keys for host-based authentication. Required for `hostbased` authentication method. Keys must be in RFC4716 format.
+
+<ParamField path="SFTPAuthorizedHostKeys" type="store..." default="none">
+  Path to the file containing known host public keys in RFC4716 format.
+</ParamField>
+
+```apacheconf
+SFTPAuthorizedHostKeys file:/etc/proftpd/known_hosts
+```
+
+---
+
+### SFTPAuthMethods
+
+Configures which authentication methods are offered to clients. The default is `publickey password`. Methods can be chained with `+` to require multiple successful authentications in sequence.
+
+<ParamField path="SFTPAuthMethods" type="method..." default="publickey password">
+  Space-separated list of authentication methods. Supported: `password`, `publickey`, `keyboard-interactive`, `hostbased`. Chain methods with `+` to require all in sequence.
+</ParamField>
+
+```apacheconf
+# Offer only public key authentication
+SFTPAuthMethods publickey
+
+# Require both public key AND password (in that order)
+SFTPAuthMethods publickey+password
+
+# Require both, accept either order
+SFTPAuthMethods publickey+password password+publickey
+```
+
+<Note>
+`keyboard-interactive` is only offered when `mod_sftp_pam` or `mod_auth_otp` is loaded. `hostbased` is only offered when `SFTPAuthorizedHostKeys` is configured.
+</Note>
+
+---
+
+### SFTPMaxChannels
+
+Sets the maximum number of simultaneously open SSH2 channels permitted per client connection. Default is 10. Most well-behaved clients open only one channel.
+
+<ParamField path="SFTPMaxChannels" type="count" default="10">
+  Maximum concurrent SSH2 channels per connection. Lowering this mitigates resource abuse by malicious clients.
+</ParamField>
+
+```apacheconf
+SFTPMaxChannels 10
+```
+
+---
+
+### SFTPClientMatch
+
+Tunes per-session SSH2/SFTP parameters based on the client's SSH version banner. The `pattern` is a POSIX regular expression matched against the client banner.
+
+<ParamField path="SFTPClientMatch" type="pattern key1 val1 [key2 val2 ...]" default="none">
+  Supported keys: `channelPacketSize`, `channelWindowSize`, `sftpProtocolVersion`, `sftpCiphers`, `sftpDigests`, `sftpKeyExchanges`, `sftpHostKeys`, `sftpUTF8ProtocolVersion`.
+</ParamField>
+
+```apacheconf
+# Limit WinSCP clients to SFTP protocol version 3
+SFTPClientMatch ".*WinSCP.*" sftpProtocolVersion 3
+
+# Reduce channel window for older OpenSSH clients
+SFTPClientMatch "^OpenSSH_3\\.*" channelWindowSize 8MB
+```
+
+---
+
+### SFTPCompression
+
+Enables SSH2 payload compression using zlib. The `delayed` mode (OpenSSH extension) activates compression only after successful authentication.
+
+<ParamField path="SFTPCompression" type="on|off|delayed" default="off">
+  - `on` — enable compression for all traffic
+  - `off` — no compression
+  - `delayed` — enable compression after authentication (compatible with OpenSSH)
+</ParamField>
+
+```apacheconf
+SFTPCompression delayed
+```
+
+---
+
+### SFTPCiphers
+
+Specifies the list of cipher algorithms offered during key exchange. By default, all supported algorithms are offered in the listed preference order. CTR mode ciphers are recommended over CBC.
+
+<ParamField path="SFTPCiphers" type="algo..." default="all supported">
+  Space-separated list of cipher algorithm names in preference order. Examples: `chacha20-poly1305@openssh.com`, `aes256-ctr`, `aes128-ctr`, `aes256-gcm@openssh.com`.
+</ParamField>
+
+```apacheconf
+# Strong ciphers only, CTR and AEAD modes
+SFTPCiphers chacha20-poly1305@openssh.com aes256-ctr aes192-ctr aes128-ctr \
+            aes256-gcm@openssh.com aes128-gcm@openssh.com
+```
+
+---
+
+### SFTPMACs
+
+Specifies the list of MAC (message authentication code) digest algorithms offered during key exchange. Configured via `SFTPDigests` in the source — the directive name in configuration is `SFTPDigests`.
+
+<ParamField path="SFTPDigests" type="algo..." default="all supported">
+  Space-separated list of MAC algorithm names. Examples: `hmac-sha2-256`, `hmac-sha2-256-etm@openssh.com`, `hmac-sha2-512`, `umac-128@openssh.com`.
+</ParamField>
+
+```apacheconf
+# Prefer SHA-256 and SHA-512 ETM MACs
+SFTPDigests hmac-sha2-256-etm@openssh.com hmac-sha2-512-etm@openssh.com \
+            hmac-sha2-256 hmac-sha2-512 umac-128-etm@openssh.com umac-128@openssh.com
+```
+
+---
+
+### SFTPKeyExchanges
+
+Specifies the key exchange algorithms offered during the SSH2 handshake. By default, all supported algorithms are offered except `diffie-hellman-group1-sha1` (which uses a weak 1024-bit group).
+
+<ParamField path="SFTPKeyExchanges" type="algo..." default="all except diffie-hellman-group1-sha1">
+  Space-separated list of key exchange algorithm names. Modern choices include `curve25519-sha256`, `ecdh-sha2-nistp256`, `diffie-hellman-group16-sha512`.
+</ParamField>
+
+```apacheconf
+# Modern key exchange only
+SFTPKeyExchanges curve25519-sha256 ecdh-sha2-nistp521 ecdh-sha2-nistp384 \
+                 ecdh-sha2-nistp256 diffie-hellman-group18-sha512 \
+                 diffie-hellman-group16-sha512 diffie-hellman-group14-sha256
+```
+
+---
+
+### SFTPKeyFingerprints
+
+Configures the hashing algorithm and encoding used when logging public key fingerprints. Default is SHA256 with base64 encoding, matching the output of `ssh-keygen -l`. Available since ProFTPD 1.3.10rc1.
+
+<ParamField path="SFTPKeyFingerprints" type="algo[+encoding]" default="sha256+base64">
+  Supported algorithms: `sha256`, `sha1`, `md5`. Supported encodings: `base64`, `hex`, `hex+colons`.
+</ParamField>
+
+```apacheconf
+# Default (matches ssh-keygen -l output)
+SFTPKeyFingerprints sha256+base64
+
+# Legacy MD5 hex+colons format
+SFTPKeyFingerprints md5+hex+colons
+```
+
+---
+
+### SFTPExtensions
+
+Enables or disables SFTP protocol extensions. Use `+extension` to enable and `-extension` to disable. All extensions except `vendorID` and `xattr` are enabled by default.
+
+<ParamField path="SFTPExtensions" type="+ext|-ext ..." default="all except vendorID and xattr">
+  Extension names: `checkFile`, `copyFile`, `fsync`, `hardlink`, `homeDirectory`, `limits`, `posixRename`, `spaceAvailable`, `statvfs`, `userGroupNames`, `vendorID`, `versionSelect`, `xattr`.
+</ParamField>
+
+```apacheconf
+# Enable copy-file extension, disable version-select
+SFTPExtensions +copyFile -versionSelect
+```
+
+---
+
+### SFTPDisplayBanner
+
+Path to a file whose contents are sent to the client before authentication. Useful for terms-of-use notices.
+
+<ParamField path="SFTPDisplayBanner" type="path" default="none">
+  Absolute path to the banner file.
+</ParamField>
+
+```apacheconf
+SFTPDisplayBanner /etc/proftpd/sftp-banner.txt
+```
+
+---
+
+### SFTPPassPhraseProvider
+
+Path to an external program that supplies passphrases for passphrase-protected host key files. Avoids interactive prompts at startup.
+
+<ParamField path="SFTPPassPhraseProvider" type="path" default="none">
+  Absolute path to the passphrase provider script or binary.
+</ParamField>
+
+```apacheconf
+SFTPPassPhraseProvider /etc/proftpd/get-passphrase.sh
+```
+
+---
+
+## Complete example with VirtualHost
+
+SFTP is typically served on a separate port (2222 is common) via a `<VirtualHost>` block, keeping regular FTP on port 21.
+
+```apacheconf
+# Main server: regular FTP on port 21
+Port 21
+
+# SFTP virtual host on port 2222
+<VirtualHost 0.0.0.0>
+  Port              2222
+  ServerName        "SFTP Server"
+
+  # Load mod_sftp
+  <IfModule mod_sftp.c>
+    SFTPEngine      on
+    SFTPLog         /var/log/proftpd/sftp.log
+
+    # Host keys — use the same keys as your SSH daemon
+    SFTPHostKey     /etc/ssh/ssh_host_rsa_key
+    SFTPHostKey     /etc/ssh/ssh_host_ecdsa_key
+    SFTPHostKey     /etc/ssh/ssh_host_ed25519_key
+
+    # Authorized user keys (per-user files)
+    SFTPAuthorizedUserKeys file:/etc/proftpd/authorized_keys/%u
+
+    # Accepted authentication methods
+    SFTPAuthMethods publickey password
+
+    # Ciphers: modern CTR and AEAD only
+    SFTPCiphers     chacha20-poly1305@openssh.com aes256-ctr aes192-ctr \
+                    aes128-ctr aes256-gcm@openssh.com aes128-gcm@openssh.com
+
+    # MACs: ETM variants preferred
+    SFTPDigests     hmac-sha2-256-etm@openssh.com hmac-sha2-512-etm@openssh.com \
+                    hmac-sha2-256 hmac-sha2-512
+
+    # Key exchange: modern algorithms
+    SFTPKeyExchanges curve25519-sha256 ecdh-sha2-nistp256 \
+                     diffie-hellman-group16-sha512 diffie-hellman-group14-sha256
+
+    # Compression after auth (OpenSSH compatible)
+    SFTPCompression delayed
+
+    # Cap channel count per connection
+    SFTPMaxChannels 8
+
+    # Welcome banner
+    SFTPDisplayBanner /etc/proftpd/sftp-banner.txt
+  </IfModule>
+</VirtualHost>
+```
+
+<Tip>
+Test connectivity with `sftp -P 2222 user@your-server` or `ssh -p 2222 -s user@your-server sftp`. Use `ssh-keyscan -p 2222 your-server` to verify the host key fingerprints.
+</Tip>

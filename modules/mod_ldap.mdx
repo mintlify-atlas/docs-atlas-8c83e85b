@@ -1,0 +1,323 @@
+---
+title: "mod_ldap: LDAP directory authentication"
+description: "Authenticate ProFTPD users against OpenLDAP or Active Directory with mod_ldap directives for binding, user search, group lookup, and TLS."
+keywords: ["mod_ldap", "LDAP authentication", "Active Directory", "OpenLDAP", "LDAPServer", "LDAPUsers", "LDAPGroups", "LDAPBindDN", "LDAPUseTLS"]
+---
+
+The `mod_ldap` module lets ProFTPD look up user credentials and account information from an LDAP directory service, including OpenLDAP and Microsoft Active Directory. Rather than maintaining a local user database, `mod_ldap` queries the directory at login time, resolving the username, password hash (or binding directly to verify credentials), UID, GID, and home directory.
+
+<Note>
+`mod_ldap` is a contrib module. It is not compiled by default. See [Compile-time setup](#compile-time-setup).
+</Note>
+
+## Server connection
+
+### LDAPServer
+
+```apacheconf
+LDAPServer hostname[:port]
+```
+
+Specifies one or more LDAP servers. You can use plain hostnames, `host:port` pairs, or full LDAP URLs. Multiple entries can appear on one line or across multiple `LDAPServer` directives (ProFTPD 1.3.7rc4+).
+
+```apacheconf
+# Single server, default port 389
+LDAPServer ldap.example.com
+
+# Multiple servers for failover
+LDAPServer ldap1.example.com:389 ldap2.example.com:389
+
+# LDAP URL with explicit subtree search scope
+LDAPServer ldap://ldap.example.com/??sub
+
+# LDAPS (legacy — prefer LDAPUseTLS instead)
+LDAPServer ldaps://ldap.example.com:636
+```
+
+<Warning>
+LDAPS (`ldaps://`) is deprecated. Use `LDAPServer ldap://...` combined with `LDAPUseTLS on` (STARTTLS) for encrypted connections instead.
+</Warning>
+
+You can pass SSL/TLS parameters directly on the `LDAPServer` line:
+
+```apacheconf
+LDAPServer ldap.example.com \
+  ssl-ca:/etc/ssl/ca.pem \
+  ssl-cert:/etc/ssl/client.pem \
+  ssl-key:/etc/ssl/client-key.pem
+```
+
+### LDAPBindDN
+
+```apacheconf
+LDAPBindDN "cn=readonly,dc=example,dc=com" "password"
+```
+
+Credentials used when `mod_ldap` binds to the directory to search for user entries. Without this directive, anonymous binds are used. The DN and password can be quoted strings.
+
+```apacheconf
+# Anonymous bind (default)
+LDAPBindDN "" ""
+```
+
+### LDAPUseTLS
+
+```apacheconf
+LDAPUseTLS on
+```
+
+Upgrades the connection to the LDAP server using STARTTLS. Recommended for any deployment that passes credentials over the network. If the TLS negotiation fails, `mod_ldap` will not fall back to a plaintext connection — it will refuse to authenticate users.
+
+### LDAPProtocolVersion
+
+```apacheconf
+LDAPProtocolVersion 3
+```
+
+Sets the LDAP protocol version. The default and recommended value is `3`. Use `2` only when connecting to very old directories that do not support LDAPv3.
+
+### LDAPConnectTimeout
+
+```apacheconf
+LDAPConnectTimeout 10
+```
+
+How long in seconds to wait when establishing a connection to an LDAP server. The default is determined by your LDAP library.
+
+## User lookups
+
+### LDAPUsers
+
+```apacheconf
+LDAPUsers base-dn [name-filter-template [uid-filter-template]]
+```
+
+Activates user lookups and sets the base DN under which to search. The optional filter templates let you customize how users are found; `%v` is replaced with the value being searched.
+
+```apacheconf
+# Basic: search under ou=People with default filters
+LDAPUsers ou=People,dc=example,dc=com
+
+# Custom name-based filter (for Active Directory sAMAccountName)
+LDAPUsers ou=Users,dc=example,dc=com "(&(sAMAccountName=%v)(objectclass=user))"
+```
+
+Default name-search filter:
+
+```text
+(&(uid=%v)(objectclass=posixAccount))
+```
+
+### LDAPSearchScope
+
+```apacheconf
+LDAPSearchScope subtree
+```
+
+Controls how deep below the base DN `mod_ldap` searches. Accepts `base`, `onelevel`, or `subtree` (default).
+
+<Note>
+`LDAPSearchScope` is ignored when you use LDAP URL syntax in `LDAPServer`. Instead, embed the scope in the URL: `ldap://host/??sub`.
+</Note>
+
+### LDAPQueryTimeout
+
+```apacheconf
+LDAPQueryTimeout 30
+```
+
+Timeout in seconds for LDAP directory queries. Defaults to whatever your LDAP library specifies.
+
+### LDAPAliasDereference
+
+```apacheconf
+LDAPAliasDereference never
+```
+
+Controls whether LDAP alias entries are followed. Options are `never` (default), `always`, `search`, and `find`.
+
+## Authentication method
+
+### LDAPAuthBinds
+
+```apacheconf
+LDAPAuthBinds on
+```
+
+When enabled (the default since `mod_ldap` 2.8), `mod_ldap` binds to the directory *as the user* with their FTP password to verify credentials, rather than comparing against the `userPassword` attribute. This approach works with any password scheme the directory server supports and is the recommended setting.
+
+### LDAPDefaultAuthScheme
+
+```apacheconf
+LDAPDefaultAuthScheme crypt
+```
+
+The password comparison scheme used for entries whose `userPassword` value has no `{hashname}` prefix. Accepts `crypt` (default) or `clear`.
+
+## Group lookups
+
+### LDAPGroups
+
+```apacheconf
+LDAPGroups base-dn [cn-filter [gidnumber-filter [memberuid-filter]]]
+```
+
+Enables GID-to-group-name resolution for directory listings. The base DN is required; the filter templates are optional.
+
+```apacheconf
+LDAPGroups ou=Groups,dc=example,dc=com
+```
+
+## UID and GID mapping
+
+### LDAPDefaultUID / LDAPDefaultGID
+
+```apacheconf
+LDAPDefaultUID 1000
+LDAPDefaultGID 1000
+```
+
+Used when a user's LDAP entry lacks a `uidNumber` or `gidNumber` attribute. Setting these is essential for directories (such as Active Directory) that do not store POSIX-style numeric IDs. Set to `Auto` to derive the value from the local `getpwnam(3)` call.
+
+### LDAPForceDefaultUID / LDAPForceDefaultGID
+
+```apacheconf
+LDAPForceDefaultUID on
+LDAPForceDefaultGID on
+```
+
+Forces every LDAP-authenticated user to receive the configured default UID or GID, ignoring any `uidNumber` or `gidNumber` attribute. Useful when you want a single system account to own all FTP files.
+
+## Custom attribute names
+
+### LDAPAttr
+
+```apacheconf
+LDAPAttr old-attr-name new-attr-name
+```
+
+Remaps a standard POSIX attribute name to a directory-specific alternative. This is most commonly needed for Active Directory, which uses different attribute names.
+
+```apacheconf
+# Active Directory uses sAMAccountName instead of uid
+LDAPAttr uid sAMAccountName
+
+# AD primaryGroupID instead of gidNumber
+LDAPAttr gidNumber primaryGroupID
+```
+
+Attributes you can remap: `uid`, `uidNumber`, `gidNumber`, `homeDirectory`, `userPassword`, `loginShell`, `cn`, `memberUid`, `ftpQuota`.
+
+## Home directory generation
+
+### LDAPGenerateHomedir
+
+```apacheconf
+LDAPGenerateHomedir on
+```
+
+Tells `mod_ldap` to build a home directory path rather than using the `homeDirectory` attribute. Requires `LDAPGenerateHomedirPrefix`.
+
+### LDAPGenerateHomedirPrefix
+
+```apacheconf
+LDAPGenerateHomedirPrefix /home
+```
+
+The prefix to prepend to the username when generating a home directory. A user `alice` with this prefix set to `/home` receives the home directory `/home/alice`.
+
+### LDAPForceGeneratedHomedir
+
+```apacheconf
+LDAPForceGeneratedHomedir on
+```
+
+Always uses the generated home directory path, even when the LDAP entry has a `homeDirectory` attribute. Requires `LDAPGenerateHomedir on`.
+
+## Logging
+
+```apacheconf
+LDAPLog /var/log/proftpd/ldap.log
+```
+
+Writes `mod_ldap` status messages to the specified file. Set to `"none"` to disable logging.
+
+For detailed debugging, use trace logging:
+
+```apacheconf
+TraceLog /var/log/proftpd/trace.log
+Trace ldap:20
+```
+
+## Example: OpenLDAP configuration
+
+```apacheconf
+<IfModule mod_ldap.c>
+  LDAPServer ldap.example.com
+  LDAPUseTLS on
+  LDAPBindDN "cn=ftpreader,ou=service,dc=example,dc=com" "bindpassword"
+
+  LDAPUsers ou=People,dc=example,dc=com
+  LDAPGroups ou=Groups,dc=example,dc=com
+  LDAPSearchScope subtree
+
+  LDAPDefaultUID 1001
+  LDAPDefaultGID 1001
+
+  LDAPGenerateHomedir on
+  LDAPGenerateHomedirPrefix /home/ftp
+
+  LDAPLog /var/log/proftpd/ldap.log
+</IfModule>
+```
+
+## Example: Active Directory configuration
+
+```apacheconf
+<IfModule mod_ldap.c>
+  # AD Global Catalog port 3268 gives access to all domains
+  LDAPServer ldaps://dc.example.org:3268
+  LDAPUseTLS on
+  LDAPAuthBinds on
+
+  LDAPBindDN "cn=svc_ftp,ou=ServiceAccounts,dc=example,dc=org" "svcpassword"
+
+  # Filter by group membership using a custom filter
+  LDAPUsers ou=Users,dc=example,dc=org \
+    "(&(sAMAccountName=%v)(objectclass=user)(memberOf=cn=FTPUsers,ou=Groups,dc=example,dc=org))"
+  LDAPSearchScope subtree
+
+  # AD does not store POSIX IDs by default
+  LDAPDefaultUID 1001
+  LDAPDefaultGID 65534
+
+  # Map AD attribute names to POSIX names
+  LDAPAttr uid sAMAccountName
+  LDAPAttr gidNumber primaryGroupID
+
+  LDAPGenerateHomedir on
+  LDAPGenerateHomedirPrefix /home
+
+  LDAPLog /var/log/proftpd/ldap.log
+</IfModule>
+```
+
+<Note>
+Active Directory will not return `uidNumber` or `gidNumber` unless you have extended the AD schema with the Unix Attributes extension (part of Windows Server's "Identity Management for UNIX"). Set `LDAPDefaultUID` and `LDAPDefaultGID` in most AD deployments.
+</Note>
+
+## Compile-time setup
+
+```bash
+./configure --with-modules=mod_ldap
+make
+make install
+```
+
+If OpenLDAP is installed in a non-standard location:
+
+```bash
+./configure --with-modules=mod_ldap \
+  --with-includes=/usr/local/openldap/include \
+  --with-libraries=/usr/local/openldap/lib
+```

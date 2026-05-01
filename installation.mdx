@@ -1,0 +1,199 @@
+---
+title: "Install ProFTPD from Source on Linux and BSD Systems"
+description: "Build ProFTPD from source on Linux or BSD using the GNU autoconf configure script, make, and make install to get a working FTP server."
+keywords: ["proftpd install", "build from source", "configure make install", "ftp server linux"]
+---
+
+ProFTPD is distributed as source code and built using the standard GNU autoconf toolchain. This gives you precise control over which modules are compiled in, where the server installs, and how it integrates with your system. The build process follows the familiar `./configure && make && make install` sequence, with a rich set of configure options for customization.
+
+## Build requirements
+
+Before you begin, confirm your system has:
+
+- An **ANSI/ISO C89/C90 C compiler** (GNU `gcc` is recommended)
+- **GNU make** (or a compatible system make; use `gmake` on BSD systems if needed)
+- **ANSI C and POSIX run-time libraries**
+- **BSD sockets API**
+- Sufficient **disk space**: approximately 4.5 MB to unpack, 6–8 MB to build, and 2 MB after installation
+
+## Build from source
+
+<Steps>
+  <Step title="Download and unpack the source">
+    Obtain the latest ProFTPD source tarball from [ftp.proftpd.org](ftp://ftp.proftpd.org/distrib/source/) and unpack it:
+
+    ```bash
+    tar xzf proftpd-1.3.x.tar.gz
+    cd proftpd-1.3.x
+    ```
+  </Step>
+
+  <Step title="Run the configure script">
+    Run `./configure` to analyze your system and generate `config.h` and the Makefiles. At minimum, you should set `--prefix` and `--sysconfdir` to match your system layout:
+
+    ```bash
+    ./configure --prefix=/usr/local --sysconfdir=/etc
+    ```
+
+    To review all available options before running:
+
+    ```bash
+    ./configure --help
+    ```
+
+    <Note>
+      If you need to rerun `configure` after a previous attempt, first run `make distclean` to reset the build tree to a clean state.
+    </Note>
+  </Step>
+
+  <Step title="Compile the server">
+    Build ProFTPD from the top-level source directory:
+
+    ```bash
+    make
+    ```
+
+    On some BSD systems (BSDI, FreeBSD), use `gmake` instead of `make`. Watch the compiler output for errors — warnings on AIX and IRIX are generally harmless.
+  </Step>
+
+  <Step title="Install the server">
+    This step requires root privileges:
+
+    ```bash
+    sudo make install
+    ```
+
+    This installs the ProFTPD executables, man pages, and a basic configuration file derived from `sample-configurations/basic.conf`.
+  </Step>
+</Steps>
+
+## Default install paths
+
+Unless you override them with `./configure` options, ProFTPD installs to the following locations:
+
+| File or directory | Default path |
+|---|---|
+| `proftpd` daemon | `/usr/local/sbin/proftpd` |
+| `ftpshut` utility | `/usr/local/sbin/ftpshut` |
+| `ftpcount`, `ftpwho` | `/usr/local/bin/` |
+| Configuration file | `/usr/local/etc/proftpd.conf` |
+| Man pages | `/usr/local/man/man?/` |
+| Runtime scoreboard | `/usr/local/var/proftpd/` |
+
+To place everything under `/usr` instead of `/usr/local`:
+
+```bash
+./configure --prefix=/usr
+```
+
+To put the configuration file in `/etc` and runtime state in `/var/proftpd`:
+
+```bash
+./configure --sysconfdir=/etc --localstatedir=/var/proftpd
+```
+
+## Key configure options
+
+### Including optional modules
+
+Use `--with-modules` to include optional modules as a colon-separated list. The modules in the `contrib/` directory are optional; core modules (`mod_auth`, `mod_core`, `mod_log`, `mod_ls`, `mod_site`, `mod_auth_unix`, `mod_xfer`) are included by default.
+
+```bash
+./configure --with-modules=mod_tls:mod_sftp:mod_sql:mod_sql_postgres:mod_ldap
+```
+
+<Note>
+  When building with SQL authentication, the SQL backend module (`mod_sql_mysql` or `mod_sql_postgres`) **must** appear after `mod_sql` in the list. For example: `--with-modules=mod_sql:mod_sql_postgres`.
+</Note>
+
+Important modules to consider at build time:
+
+| Module | Purpose |
+|---|---|
+| `mod_tls` | FTPS — FTP over TLS/SSL (RFC 4217) |
+| `mod_sftp` | SFTP and SCP over SSH |
+| `mod_sql` | SQL-based user authentication (requires a backend module) |
+| `mod_sql_mysql` | MySQL backend for `mod_sql` |
+| `mod_sql_postgres` | PostgreSQL backend for `mod_sql` |
+| `mod_ldap` | LDAP-based user authentication |
+| `mod_readme` | Display README files to connecting users |
+
+### Specifying header and library search paths
+
+If your system has libraries or headers in non-standard locations, use these options:
+
+```bash
+./configure \
+  --with-includes=/opt/local/include \
+  --with-libraries=/opt/local/lib
+```
+
+### Dynamic shared object (DSO) support
+
+To compile optional modules as loadable DSOs instead of linking them statically, enable DSO support and use `--with-shared`:
+
+```bash
+./configure --enable-dso --with-shared=mod_tls:mod_sftp
+```
+
+Modules compiled as DSOs are loaded at runtime with the `LoadModule` directive in `proftpd.conf`.
+
+### Shadow password support
+
+Some systems require an explicit flag to read shadow password files:
+
+```bash
+# Automatically detect shadow or traditional passwd:
+./configure --enable-autoshadow
+
+# Force shadow password support:
+./configure --enable-shadow
+```
+
+## Standalone vs. inetd/xinetd mode
+
+ProFTPD can run in two modes, configured by the `ServerType` directive in `proftpd.conf`:
+
+**Standalone** (default) — ProFTPD runs as its own daemon, started at boot via an init script or service manager. This is the recommended mode for dedicated FTP servers.
+
+**inetd/xinetd** — A superserver launches ProFTPD on demand for each incoming connection. To use this mode, replace the existing `ftpd` entry in `/etc/inetd.conf`:
+
+```text
+ftp stream tcp nowait root  /usr/local/sbin/proftpd proftpd
+```
+
+Or add a service file to `/etc/xinetd.d/proftpd`:
+
+```text
+service ftp
+{
+   flags           = REUSE
+   socket_type     = stream
+   instances       = 50
+   wait            = no
+   user            = root
+   server          = /usr/local/sbin/proftpd
+   log_on_success  = HOST PID
+   log_on_failure  = HOST
+}
+```
+
+<Note>
+  If running in standalone mode, comment out any existing `ftp` line in `/etc/inetd.conf` to avoid a port conflict on startup.
+</Note>
+
+## Verifying the build
+
+After installing, confirm the binary is present and check the compiled-in module list:
+
+```bash
+proftpd -V    # Show version and build options
+proftpd -vv   # Show extended version info
+proftpd -l    # List compiled-in modules
+```
+
+To validate the syntax of your configuration file without starting the server:
+
+```bash
+proftpd -t -c /etc/proftpd.conf
+```

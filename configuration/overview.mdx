@@ -1,0 +1,194 @@
+---
+title: "ProFTPD configuration file structure"
+description: "ProFTPD uses an Apache-style proftpd.conf with directives and nested contexts. Learn the file format, directive properties, contexts, and Include."
+keywords: ["proftpd.conf", "configuration file", "directives", "contexts", "VirtualHost", "Directory", "Limit", "Include", "IfModule"]
+---
+
+ProFTPD's configuration file, `proftpd.conf`, uses a format deliberately modeled on Apache's `httpd.conf`. You write configuration *directives* — key-value instructions — organized inside *contexts* (also called sections) that control where each directive applies. A minimal or even empty `proftpd.conf` is valid; the server fills in defaults and still starts.
+
+## File location
+
+ProFTPD looks for its configuration file in one of two default paths depending on how it was installed:
+
+- `/etc/proftpd.conf`
+- `/usr/local/etc/proftpd.conf`
+
+You can override this at startup with the `-c` flag:
+
+```bash
+proftpd -c /path/to/your/proftpd.conf
+```
+
+Comments begin with `#` and run to the end of the line.
+
+## Configuration format
+
+Each directive has five documented properties:
+
+| Property | Description |
+|---|---|
+| **Syntax** | The exact format of the directive as it appears in the config file |
+| **Default** | The value used when you omit the directive entirely; `None` if there is no default |
+| **Context** | Which sections of the config file allow this directive |
+| **Module** | The ProFTPD module that implements the directive (e.g., `mod_core`, `mod_tls`) |
+| **Compatibility** | The ProFTPD version in which the directive first appeared |
+
+A directive used outside its allowed contexts causes a configuration error. ProFTPD will either fail to start or fail to handle requests in that context.
+
+## Configuration contexts
+
+ProFTPD defines several contexts, each represented by an opening and closing tag:
+
+<AccordionGroup>
+  <Accordion title="server config">
+    The top-level context — any directive outside all other sections. This defines the "default" or "main" server and is where most global settings live.
+
+    ```apacheconf
+    ServerName "My FTP Server"
+    ServerType standalone
+    Port 21
+    ```
+  </Accordion>
+
+  <Accordion title="<VirtualHost>">
+    Defines configuration for a virtual server bound to a specific IP address or DNS name. Directives here apply only to connections matching that address.
+
+    ```apacheconf
+    <VirtualHost 192.168.1.10>
+      ServerName "Internal FTP"
+      Port 21
+    </VirtualHost>
+    ```
+  </Accordion>
+
+  <Accordion title="<Global>">
+    A shortcut for applying directives to every server context — the default server config and all `<VirtualHost>` sections. Per-server directives of the same name override the `<Global>` value.
+
+    ```apacheconf
+    <Global>
+      Umask 022
+      AllowOverwrite on
+    </Global>
+    ```
+  </Accordion>
+
+  <Accordion title="<Anonymous>">
+    Configures an anonymous FTP section within a server context. Anonymous sessions are automatically `chroot()`ed. Directives from the enclosing server context remain in effect unless overridden here.
+
+    ```apacheconf
+    <Anonymous ~ftp>
+      User ftp
+      Group ftp
+      UserAlias anonymous ftp
+      <Limit WRITE>
+        DenyAll
+      </Limit>
+    </Anonymous>
+    ```
+  </Accordion>
+
+  <Accordion title="<Directory>">
+    Applies directives to a specific directory path and all of its contents recursively. Used to configure per-directory access rules, file visibility, and upload behavior.
+
+    ```apacheconf
+    <Directory /var/ftp/uploads>
+      AllowOverwrite on
+      <Limit STOR>
+        AllowAll
+      </Limit>
+    </Directory>
+    ```
+  </Accordion>
+
+  <Accordion title="<Limit>">
+    Restricts who can use specific FTP commands or command groups. Appears inside `<Directory>`, `<Anonymous>`, or server contexts.
+
+    ```apacheconf
+    <Limit SITE_CHMOD>
+      DenyAll
+    </Limit>
+    ```
+  </Accordion>
+
+  <Accordion title="<IfModule> and <IfDefine>">
+    Conditional sections that are processed only when a given module is loaded or a given symbol is defined. These work exactly like their Apache equivalents.
+
+    ```apacheconf
+    <IfModule mod_tls.c>
+      TLSEngine on
+      TLSRequired on
+    </IfModule>
+
+    <IfDefine ENABLE_QUOTA>
+      <IfModule mod_quotatab.c>
+        QuotaEngine on
+      </IfModule>
+    </IfDefine>
+    ```
+  </Accordion>
+
+  <Accordion title="<IfVersion>">
+    Applies directives only when the running ProFTPD version matches the specified condition. Useful for configs that need to support multiple ProFTPD versions.
+
+    ```apacheconf
+    <IfVersion >= 1.3.6>
+      # directives available in 1.3.6 and later
+    </IfVersion>
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Splitting config into multiple files
+
+The `Include` directive lets you load additional configuration files or all files matching a glob pattern. This is useful for organizing large configurations or managing virtual hosts separately:
+
+```apacheconf
+# Include a single file
+Include /etc/proftpd/tls.conf
+
+# Include all .conf files in a directory
+Include /etc/proftpd/conf.d/*.conf
+```
+
+<Note>
+Included files are processed in the context where the `Include` directive appears. An `Include` inside a `<VirtualHost>` block loads its contents as if they were written inside that block.
+</Note>
+
+## Context precedence
+
+Directives in a more specific context take precedence over the same directive in a broader one. From most specific to least specific:
+
+1. `<Directory>` or `.ftpaccess`
+2. `<Anonymous>`
+3. `<VirtualHost>`
+4. `<Global>`
+5. `server config`
+
+## Minimal working example
+
+```apacheconf
+# /etc/proftpd.conf
+ServerName     "Example FTP Server"
+ServerType     standalone
+DefaultServer  on
+Port           21
+Umask          022
+MaxInstances   30
+
+User  nobody
+Group nogroup
+
+# Chroot all users to their home directory
+DefaultRoot ~
+
+AllowOverwrite on
+
+# Block SITE CHMOD for all users
+<Limit SITE_CHMOD>
+  DenyAll
+</Limit>
+```
+
+<Tip>
+Even an empty `proftpd.conf` is valid — ProFTPD will start using built-in defaults and bind to the IP address returned by `hostname(1)`.
+</Tip>
